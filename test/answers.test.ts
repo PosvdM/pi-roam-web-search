@@ -456,7 +456,7 @@ describe("an answer cut short", () => {
 		it(`says so: ${name}`, async () => {
 			answer(events);
 			const found = await call("web_search", { query: "q" }, setup);
-			assert.notEqual(found.isError, true);
+			assert.notEqual(found.isError, true, found.text);
 			assert.equal(found.text, `Node 26\n\n⚠️ This answer is incomplete: ${why}.`);
 		});
 });

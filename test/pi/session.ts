@@ -1,0 +1,118 @@
+// A real pi session with the extension loaded as pi loads it, on models of a provider on this machine.
+
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import {
+	type AgentSession,
+	createAgentSession,
+	DefaultResourceLoader,
+	type ExtensionAPI,
+	ModelRuntime,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import type { Raw } from "../../native/types.ts";
+import type { FakeProvider } from "../fake-provider.ts";
+
+export const KEY = "sk-test-0123456789";
+
+/** The models of the provider "fake", by the name a test gives them. */
+const MODELS = {
+	claude: { api: "anthropic-messages", path: "" },
+	gpt: { api: "openai-responses", path: "/v1", reasoning: true, thinkingLevelMap: { high: "very-high" } },
+	gemini: { api: "google-generative-ai", path: "" },
+	chat: { api: "openai-completions", path: "/v1" },
+} as const;
+export type Name = keyof typeof MODELS;
+
+export type Result = { text: string; details: Raw; isError: boolean; usage: Raw };
+
+export type PiSession = {
+	readonly session: AgentSession;
+	/** What the extensions of the session failed at. */
+	readonly errors: string[];
+	model(name: Name): Model<Api>;
+	/** Prompts the model and gives the results of the tools it called. */
+	prompt(text: string): Promise<Result[]>;
+	close(): Promise<void>;
+};
+
+export async function piSession(fake: FakeProvider, first: Name): Promise<PiSession> {
+	const dir = await mkdtemp(join(tmpdir(), "pi-web-search-"));
+	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+	const modelRuntime = await ModelRuntime.create({
+		authPath: join(dir, "auth.json"),
+		modelsPath: null,
+		modelsStorePath: join(dir, "models-store.json"),
+	});
+	const provide = (pi: ExtensionAPI) =>
+		pi.registerProvider("fake", {
+			name: "Fake",
+			baseUrl: fake.url,
+			apiKey: KEY,
+			api: "anthropic-messages",
+			models: Object.entries(MODELS).map(([id, { path, ...model }]) => ({
+				reasoning: false,
+				...model,
+				id,
+				name: id,
+				baseUrl: `${fake.url}${path}`,
+				input: ["text"],
+				cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 100_000,
+				maxTokens: 9000,
+			})),
+		});
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: dir,
+		agentDir: dir,
+		settingsManager,
+		additionalExtensionPaths: [fileURLToPath(new URL("../../pi/index.ts", import.meta.url))],
+		extensionFactories: [provide],
+	});
+	await resourceLoader.reload();
+	const { session, extensionsResult } = await createAgentSession({
+		cwd: dir,
+		agentDir: dir,
+		modelRuntime,
+		resourceLoader,
+		settingsManager,
+		sessionManager: SessionManager.inMemory(dir),
+	});
+	const errors = extensionsResult.errors.map(({ error }) => error);
+	await session.bindExtensions({ onError: ({ error }) => void errors.push(error) });
+	const model = (name: Name): Model<Api> => {
+		const found = session.modelRuntime.getModel("fake", name);
+		if (found === undefined) throw new Error(`no model ${name}`);
+		return found;
+	};
+	await session.setModel(model(first));
+	return {
+		session,
+		errors,
+		model,
+		prompt: async (text) => {
+			const before = session.messages.length;
+			await session.prompt(text);
+			return session.messages.slice(before).flatMap((message) =>
+				message.role === "toolResult"
+					? [
+							{
+								text: message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+								details: message.details,
+								isError: message.isError,
+								usage: message.usage,
+							},
+						]
+					: [],
+			);
+		},
+		close: async () => {
+			session.dispose();
+			await rm(dir, { recursive: true, force: true });
+		},
+	};
+}

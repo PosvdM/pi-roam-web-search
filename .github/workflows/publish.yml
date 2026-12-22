@@ -26,6 +26,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
+      - run: npm run test:pi
       - name: 检查 Release 标签、package.json 和 plugin.json 的版本一致
         env:
           TAG: ${{ github.event.release.tag_name }}

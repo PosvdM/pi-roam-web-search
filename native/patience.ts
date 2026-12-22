@@ -7,24 +7,34 @@
 /** How long a provider may send nothing: a search can run for minutes before its first byte. */
 export const SILENCE_MS = 15 * 60_000;
 
-/** Where undici, Node's `fetch`, keeps the process's dispatcher: the current interface's, then the earlier one's. */
-const DISPATCHERS = [Symbol.for("undici.globalDispatcher.2"), Symbol.for("undici.globalDispatcher.1")];
+/** Where undici, Node's `fetch`, keeps the process's dispatcher: the current interface's, and the earlier one's. */
+const CURRENT = Symbol.for("undici.globalDispatcher.2");
+const EARLIER = Symbol.for("undici.globalDispatcher.1");
 
 type Dispatcher = { dispatch(options: object, handler: unknown): boolean };
 
-function processDispatcher(): Dispatcher | undefined {
-	return DISPATCHERS.map((name) => (globalThis as unknown as Record<symbol, Dispatcher | undefined>)[name]).find(
-		(found) => typeof found?.dispatch === "function",
-	);
+function processDispatcher(...names: symbol[]): Dispatcher | undefined {
+	return names
+		.map((name) => (globalThis as unknown as Record<symbol, Dispatcher | undefined>)[name])
+		.find((found) => typeof found?.dispatch === "function");
+}
+
+/**
+ * The process's dispatcher for a request with `handler`. Both can be there while `fetch` speaks the earlier interface:
+ * pi loads an undici newer than the one in Node 24. A dispatcher refuses the other interface's handlers.
+ */
+function dispatcherFor(handler: unknown): Dispatcher | undefined {
+	const current = typeof (handler as { onRequestStart?: unknown }).onRequestStart === "function";
+	return current ? processDispatcher(CURRENT, EARLIER) : processDispatcher(EARLIER, CURRENT);
 }
 
 /** `init` with the longer limits; as it is where Node keeps no dispatcher to lengthen, or the caller brings its own. */
 export function patient(init: RequestInit | undefined): RequestInit | undefined {
-	const current = processDispatcher();
-	if (current === undefined || (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined) return init;
+	const own = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
+	if (own !== undefined || processDispatcher(CURRENT, EARLIER) === undefined) return init;
 	const dispatcher: Dispatcher = {
 		dispatch: (options, handler) =>
-			current.dispatch({ ...options, headersTimeout: SILENCE_MS, bodyTimeout: SILENCE_MS }, handler),
+			dispatcherFor(handler)!.dispatch({ ...options, headersTimeout: SILENCE_MS, bodyTimeout: SILENCE_MS }, handler),
 	};
 	return { ...init, dispatcher } as RequestInit;
 }

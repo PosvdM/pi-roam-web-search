@@ -1,6 +1,6 @@
 # 技术文档
 
-本文说明搜索请求怎样发出、工具怎样提供给 Agent，以及修改时要遵守的约束。
+本文说明搜索请求怎样发出、工具怎样提供给 Agent，以及修改时要遵守的约束。同一个 npm 包包含两个入口：pi 扩展 `pi/index.ts`（`package.json` 的 `pi.extensions`）和 Pi Roam 插件（根目录的 `plugin.json`）。下文把两者统称为宿主。
 
 ## 文件布局
 
@@ -9,13 +9,19 @@
 | `contract.ts`、`server.ts`、`web.tsx`、`messages.ts` | `posvdm.web-search.tools` 这种 Agent 工具：开关、设置页和记录里的卡片，用 Roam 的 `toolSwitches` 系列函数实现 |
 | `worker.ts` | 会话进程里的入口，按开关和模型提供两个工具 |
 | `url-context-offer.ts` | 按主对话的模型判断会话是否提供 `url_context` |
-| `tools.ts` | 工具的参数、说明和错误信息 |
-| `request.ts` | 发送一次搜索 |
-| `native/` | 各协议的请求体、来源解析和结果格式，大部分移植自 pi-web-search |
+| `tools.ts` | Roam 的两个工具 |
+| `pi/index.ts` | pi 的两个工具和它们在终端里的显示 |
+| `pi/url-context-tool.ts` | 按 pi 会话的模型决定是否提供 `url_context` |
+| `names.ts` | 共用：工具的名称、参数说明和描述 |
+| `answer.ts` | 共用：一次工具调用的结果和错误信息 |
+| `request.ts` | 共用：发送一次搜索 |
+| `native/` | 共用：各协议的请求体、来源解析和结果格式，大部分移植自 pi-web-search |
+
+共用的文件运行时不能导入任何一方的包，只能 `import type`：在 pi 里没有安装 Roam，手动装进 Roam 的插件也没有 `node_modules`。需要宿主的函数时由入口传入，例如 `Ask.thinkingLevelOn` 里的 `clampThinkingLevel`。`test/pi/package.test.ts` 检查两个入口实际加载的包。
 
 ## 请求
 
-搜索通过 `api.models.stream()` 发出，和对话请求走同一条路：Roam 找到模型提供商登记的请求代码（`ModelProviderCode`），由它取得登录、拼接网址、加上配置的请求头和 `compat`。插件只使用 pi-ai 提供的三个选项：
+搜索通过宿主的模型接口发出，和对话请求走同一条路：Roam 用 `api.models.stream()`，pi 用 `ctx.modelRegistry.stream()`，两者的参数和行为相同。宿主找到模型提供商登记的请求代码，由它取得登录、拼接网址、加上配置的请求头和 `compat`。搜索只使用 pi-ai 提供的三个选项：
 
 - `onPayload`：把请求体换成搜索请求。保留 pi-ai 为 Anthropic 生成的 `system`（订阅登录必需）、`betas` 和 `fallbacks`。
 - `onProviderStreamEvent`：读取供应商的原始事件。pi-ai 整理后的回答不含来源。
@@ -27,18 +33,20 @@
 - 不把请求改发到其他地址，否则会绕过模型提供商的地址检查。因此不支持 DeepSeek 和 Ollama Cloud。
 - 所有响应原样交还给模型提供商的请求代码，由它决定是否跟随跳转、遇到 401 时是否重新登录再试。只有整次调用最终失败时，才使用最后一次 HTTP 错误的正文。请求代码报告的是另一个原因（如重新登录失败）时，先显示该原因，再附上 HTTP 错误。
 - 调用的取消信号总是合并到请求里，因为请求代码可能换用自己的信号。
-- 使用 `stream()`，不使用 `streamSimple()`。后者会让 Roam 把搜索当成对话请求来保持提示缓存。
+- 使用 `stream()`，不使用 `streamSimple()`。后者会让 Roam 把搜索当成对话请求来保持提示缓存。pi 的虚拟模型只能用 `streamSimple()` 请求，因此不支持。
 - 供应商的身份以 `onPayload` 收到的模型为准，那里的 `provider` 是 pi-ai 的供应商 id；其他地方的 `provider` 是模型提供商在 Roam 里的编号。
 
 会话的思考档位只用于 OpenAI 的请求，按模型的 `thinkingLevelMap` 转换。关闭思考时不发送 `reasoning`，因为部分模型拒绝 `none`。
 
 ### 等待时间
 
-Node 的 `fetch` 在 5 分钟没有数据时放弃请求，响应头之前和正文的两段数据之间都是如此，pi-ai 的 `timeoutMs` 无法延长它。`native/patience.ts` 通过 `fetch` 的 `dispatcher` 选项把这两个限制设为 15 分钟，再转交给进程原有的 dispatcher，因此代理设置仍然有效。Google 的 SDK 用同样的方法取消限制。Node 不提供全局 dispatcher 时，仍按 5 分钟处理。
+Node 的 `fetch` 在 5 分钟没有数据时放弃请求，响应头之前和正文的两段数据之间都是如此，pi-ai 的 `timeoutMs` 无法延长它。`native/patience.ts` 通过 `fetch` 的 `dispatcher` 选项把这两个限制设为 15 分钟，再转交给进程原有的 dispatcher，因此代理设置仍然有效。Google 的 SDK 用同样的方法取消限制。
+
+undici 有新旧两种 dispatcher 接口，互不接受对方的 handler。pi 加载的 undici 比 Node 24 自带的新，进程里会同时有两种 dispatcher，而 `fetch` 仍使用旧接口，因此按每个请求的 handler 选择，不按 Node 的版本或 dispatcher 是否存在来选。Node 不提供全局 dispatcher 时，仍按 5 分钟处理。
 
 ### 重启
 
-两个工具都不设 `replay: "safe"`。搜索是付费请求，重启后自动重做会在用户不知情时再次收费；不设时，Agent 收到搜索被中断的结果。
+Roam 的两个工具都不设 `replay: "safe"`。搜索是付费请求，重启后自动重做会在用户不知情时再次收费；不设时，Agent 收到搜索被中断的结果。
 
 ## 回答和引用
 
@@ -52,6 +60,12 @@ Node 的 `fetch` 在 5 分钟没有数据时放弃请求，响应头之前和正
 没有收到流式文字时，使用最终消息里的文字；仍然没有时返回错误，并保留用量。
 
 ## `url_context` 的提供范围
+
+### pi
+
+pi 的每个会话有自己的工具列表和模型，子代理也是单独的会话，因此只看会话当前的模型。`UrlContextTool` 在会话开始、切换分支和切换模型时用 `setActiveTools()` 增减这个工具。它只恢复由自己移除的工具，用户或其他扩展停用的不恢复。执行 `/reload` 时，pi 会重新启用扩展注册的工具，新的 `UrlContextTool` 在随后的 `session_start` 里再次判断，因此不需要保存状态。
+
+### Roam
 
 Roam 的工具注册在会话上，同一会话的对话共用一份，不能按对话的模型分别隐藏。工具列表在提示词的最前面，每次变化都可能使主对话的整段缓存重新写入，因此只由主对话的模型决定，子代理和分支不影响它。调用时按发起对话的模型再检查一次。
 
@@ -76,7 +90,7 @@ Roam 自带的模型提供商会清理错误信息里的密钥，其他插件的
 ## 与 pi-web-search 的差异
 
 - 不支持 DeepSeek、Ollama Cloud 和 Antigravity，不读取 `web-search.json`。
-- `url_context` 只在主对话使用 Gemini 时提供。
+- Roam 里的 `url_context` 只在主对话使用 Gemini 时提供。
 - 失败的结果标为错误（`isError`）。没有得到回答时返回错误，不返回 “No answer available.”。
 - 回答不完整时注明原因，拒答的内容会显示。
 - 引用编号与 Sources 一致，同一网址只列一次。pi-web-search 的 Gemini 编号按搜索结果的顺序、来源按引用的顺序，过滤来源后编号也不更新。
@@ -91,7 +105,11 @@ Roam 自带的模型提供商会清理错误信息里的密钥，其他插件的
 - `test/tools.test.ts`、`test/answers.test.ts`、`test/requests.test.ts`：经 `test/call.ts` 用 pi-ai 真实的请求代码访问本机的假服务，分别覆盖请求体和不支持的模型、回答和引用、脱敏和等待时间等请求过程。
 - `test/url-context-offer.test.ts`：模拟 Roam 的调用顺序，检查 `url_context` 的判断和就绪时机。
 - `test/session.test.ts`：启动真实的 Roam 服务和会话进程，把插件复制进插件目录，验证登录、切换模型、开关和搜索途中的重启。
+- `test/pi/extension.test.ts`：启动真实的 pi 会话，按 pi 的方式加载扩展，由本机的假模型调用工具，验证搜索、错误、截断、中止和 `url_context` 的增减。
+- `test/pi/package.test.ts`：检查版本号一致、两个入口只加载各自宿主提供的包。
 - `test/links.mjs`：在 Windows 上让 `pi-roam plugin check` 使用目录联接。普通账户没有创建符号链接的权限，直接运行会报 `EPERM`。
+
+`npm test` 只运行 `test/` 根目录的测试，需要 Roam 要求的 Node.js 版本。`npm run test:pi` 运行 `test/pi/`，检查工作流在 Node.js 22.19 和 24 上各运行一次，因为不同版本自带的 `fetch` 使用的 dispatcher 接口不同。
 
 开发依赖使用 1.11.0。升级依赖或改动请求部分后，也要在 1.10.0 上运行测试，它是 `peerDependencies` 允许的最低版本，npm 上没有发布，需要从已安装的 Roam 里复制 `node_modules`。
 
@@ -101,7 +119,7 @@ npm 包由 GitHub Actions 通过 npm 的 Trusted Publishing（OIDC）发布，�
 
 1. 用 `npm version <版本> --no-git-tag-version` 修改 `package.json` 和 `package-lock.json` 的版本号，把 `plugin.json` 的 `version` 改成相同的值，提交并推送到 main。
 2. 在这个提交上创建 GitHub Release，标签写成 `v<版本>`，如 `v0.1.0`。
-3. Release 发布后触发 `.github/workflows/publish.yml`：运行检查和测试，确认标签、`package.json` 和 `plugin.json` 的版本一致，然后运行 `npm publish`。
+3. Release 发布后触发 `.github/workflows/publish.yml`：运行检查和两组测试，确认标签、`package.json` 和 `plugin.json` 的版本一致，然后运行 `npm publish`。
 
 npm 上的 Trusted Publisher 配置为 GitHub Actions、`PosvdM/pi-roam-web-search`、工作流文件 `publish.yml`、不指定环境。修改工作流文件名后，要在 npm 上删除旧配置并重建。
 

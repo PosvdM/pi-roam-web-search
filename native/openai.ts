@@ -1,7 +1,6 @@
 // Ported from pi-web-search 1.7.0 (MIT, ttttmr, https://github.com/ttttmr/pi-web-search), src/providers/openai.ts.
 // See NOTICE.md.
 
-import { clampThinkingLevel } from "@earendil-works/pi-roam/v1/worker";
 import { type Adapter, type Ask, type SentModel, searchPrompt } from "./adapter.ts";
 import { providerKindOf, searchDialectOf } from "./kinds.ts";
 import {
@@ -176,10 +175,10 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 				stream: true,
 				store: false,
 			};
-			// The conversation's level, clamped to the model's. Off or none leaves the choice to the provider: some
-			// models reject `reasoning.effort: "none"`. xAI doesn't share OpenAI's effort semantics.
-			if (!isXai && model.reasoning && ask.thinkingLevel !== "off") {
-				const level = clampThinkingLevel(model, ask.thinkingLevel);
+			// Off leaves the choice to the provider: some models reject `reasoning.effort: "none"`. xAI doesn't share
+			// OpenAI's effort semantics.
+			if (!isXai && model.reasoning) {
+				const level = ask.thinkingLevelOn(model);
 				if (level !== "off") body.reasoning = { effort: model.thinkingLevelMap?.[level] ?? level };
 			}
 			if (isCodex) {
