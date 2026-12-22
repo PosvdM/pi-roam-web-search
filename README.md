@@ -1,0 +1,73 @@
+# Provider Web Search / 供应商搜索
+
+[Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam) 插件，给 Agent 两个工具：`web_search` 和 `url_context`。搜索由当前模型自己的供应商自带的搜索工具完成，用这个模型提供商已有的登录，不需要另外填写密钥，也不使用 Exa、Tavily 这类第三方搜索接口。
+
+工具的参数、说明和返回内容移植自 pi 的 npm 插件 [pi-web-search](https://github.com/ttttmr/pi-web-search) 1.7.0。
+
+## 工具
+
+- `web_search(query, urls?)`：联网搜索并回答，附上来源。`urls` 最多 20 个，和搜索结果一起分析。
+- `url_context(query, urls)`：读取 1 到 20 个公开网址并回答问题。只支持 Gemini，可以读网页、文档、图片和 YouTube 视频。
+
+每次调用都使用发起调用的对话当前选择的模型。模型不支持搜索时返回错误说明，不会改用其他模型。
+
+## 支持范围
+
+按模型使用的协议判断，与模型提供商的种类无关：内置提供商、兼容端点和其他插件提供的模型提供商（如 pi-endpoints）都可以使用。
+
+| 协议 | `web_search` | `url_context` | 验证情况 |
+| --- | --- | --- | --- |
+| `anthropic-messages` | 支持 | 不支持 | 已通过 Magpie 实际搜索 |
+| `openai-responses`（OpenAI、xAI、GitHub Copilot、OpenCode 和兼容网关） | 支持 | 不支持 | 已通过 Magpie 实际搜索 GPT，其余未实测 |
+| `google-generative-ai` | 支持 | 支持 | 已通过 Magpie 实际搜索 |
+| `azure-openai-responses`、`openai-codex-responses` | 支持 | 不支持 | 未实测 |
+| `openai-completions`、`mistral-conversations` 等其他协议 | 不支持 | 不支持 | |
+
+协议受支持不代表服务一定提供搜索。服务拒绝搜索请求时，工具返回服务给出的错误。
+
+pi-web-search 支持、本插件不支持的供应商：
+
+- **DeepSeek、Ollama Cloud**：它们的搜索不在模型自己的请求地址上，而搜索请求必须全程经过模型提供商的请求代码和地址检查。
+- **Antigravity**：Roam 没有使用这种协议的模型提供商。
+
+## 安装
+
+需要 Pi Roam 1.10 或更高版本。插件没有运行时依赖，把文件放进插件目录即可，不需要运行 `npm install`。在 PowerShell 里进入本仓库，运行：
+
+```powershell
+$folder = "$HOME\.config\pi\plugins\roam-web-search"
+$archive = "$env:TEMP\roam-web-search.tar"
+git archive --output $archive HEAD
+if (Test-Path $folder) { Remove-Item $folder -Recurse }
+New-Item -ItemType Directory $folder | Out-Null
+tar -xf $archive -C $folder
+pi-roam apply
+```
+
+更新时重新运行这段命令。Roam 没有运行时跳过最后一行，下次启动时会加载插件。
+
+安装后，所有会话默认都有这两个工具。如需停用，在“全局”或某个工作区的设置里打开“Agent 工具”下的 Provider web search，关闭对应的开关。
+
+## 使用中的限制
+
+- **`url_context` 按会话提供**：会话里有任一对话使用 Gemini 时，这个会话的所有对话都能看到它。模型不支持的对话调用时会得到错误说明。
+- **耗时和费用**：一次搜索可能需要几分钟，费用计入该模型提供商。失败后不自动重试。
+- **连接中断**：网络丢包严重时，较长的搜索可能以 `HTTP/2: connection unresponsive` 失败。Roam 默认不使用 `HTTPS_PROXY`，需要走代理时，在启动 Roam 的环境里设置 `NODE_USE_ENV_PROXY=1`。
+- **网关代搜**：Magpie 这类网关会截下部分模型的搜索工具，由网关代为搜索。这时来源由网关给出，`url_context` 可能没有可核对的读取记录，结果里会注明。
+- **Grok 网关**：模型名以 `grok` 开头时按 Grok 的格式发送请求。判断不对时，在 `models.json` 里给模型设置 `"compat": { "webSearchDialect": "grok" }` 或 `"openai"`。
+
+## 开发
+
+需要 Node.js 26.15.1 或更高版本。
+
+```sh
+npm install --ignore-scripts
+npm run check   # 类型、格式和 pi-roam plugin check
+npm test
+```
+
+实现方式和约束见[技术文档](docs/architecture.md)。
+
+## 许可证
+
+[MIT](LICENSE)。移植自 pi-web-search 的部分见 [NOTICE.md](NOTICE.md)。
