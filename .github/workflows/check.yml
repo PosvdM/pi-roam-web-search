@@ -26,3 +26,19 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
+
+  # pi 支持的 Node.js 版本比 Roam 多，自带的 fetch 也不同。
+  pi:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.19.0", "24"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run test:pi

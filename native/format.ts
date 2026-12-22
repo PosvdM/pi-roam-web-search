@@ -1,6 +1,6 @@
 // Ported from pi-web-search 1.7.0 (MIT, ttttmr, https://github.com/ttttmr/pi-web-search), src/format.ts. See NOTICE.md.
 
-// The text's bound (50 KB, 2000 lines, its start kept) is the tools' `outputLimits`, applied by the harness.
+// The text's bound (50 KB, 2000 lines, its start kept) is each host's to apply: `tools.ts` and `pi/index.ts`.
 
 import type { Raw, SearchResultDetail, Source, StreamResult } from "./types.ts";
 

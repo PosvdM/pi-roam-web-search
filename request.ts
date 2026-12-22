@@ -1,7 +1,7 @@
-// One search with the current model, sent by Roam's own request code.
+// One search with the current model, sent by the host's own request code (Pi Roam's or pi's).
 //
-// The call goes through the harness's `Models`, as a chat request does, so every kind of model provider works the same
-// way and its login, address, headers and `compat` are Roam's to apply: nothing here reads a key or builds an address.
+// The call goes through the host's models, as a chat request does, so every kind of model provider works the same way
+// and its login, address, headers and `compat` are the host's to apply: nothing here reads a key or builds an address.
 // Three of pi-ai's request options do the rest: `onPayload` puts the search in place of the body pi-ai built,
 // `onProviderStreamEvent` hands over the provider's own events (pi-ai's answer drops the sources), and `fetch` watches
 // the request, to know the values to keep out of errors, to give an HTTP error's text whole and to wait longer than
@@ -24,6 +24,9 @@ import type { ProviderKind, Raw, StreamResult } from "./native/types.ts";
 /** The longest error text shown, and how long the rest of a refusal's body is waited for. */
 const ERROR_CHARS = 8000;
 const REFUSAL_MS = 10_000;
+
+/** What a search needs of the host's models: Pi Roam's `Models` and pi's `ModelRegistry` both have it. */
+export type SearchModels = Pick<Models, "stream">;
 
 /** The current model has no search tool the plugin knows; nothing was sent. */
 export class UnsupportedModel extends Error {}
@@ -68,7 +71,7 @@ function chosenFor(model: Model<Api>, ask: Ask): Adapter {
  * reason once it is aborted, and else with what went wrong, no key in it. `session` is the session's id, which
  * OpenCode's gateway routes by.
  */
-export async function searchWith(models: Models, model: Model<Api>, ask: Ask, session: string): Promise<Found> {
+export async function searchWith(models: SearchModels, model: Model<Api>, ask: Ask, session: string): Promise<Found> {
 	if (providerKindOf(model) === "unsupported") throw new UnsupportedModel();
 	const secrets = new Secrets();
 	let chosen: Adapter | undefined;

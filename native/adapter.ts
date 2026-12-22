@@ -11,6 +11,8 @@ export interface Ask {
 	readonly urls: readonly string[];
 	/** The calling conversation's thinking level. */
 	readonly thinkingLevel: ModelThinkingLevel;
+	/** pi-ai's own, from the host: `level`, or the nearest `model` has. */
+	readonly clampThinkingLevel: (model: Model<Api>, level: ModelThinkingLevel) => ModelThinkingLevel;
 	readonly signal: AbortSignal;
 	/** Running output, for people watching the call. */
 	readonly progress: (text: string) => void;

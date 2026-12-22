@@ -3,13 +3,14 @@
 
 import type { IdOf } from "@earendil-works/pi-roam/v1";
 import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
+import { URL_CONTEXT, WEB_SEARCH } from "./names.ts";
 import { webSearchPlugin } from "./plugin.ts";
 
 export { messages } from "./messages.ts";
 
-/** The tools' names, which are their switches too. */
-export const WEB_SEARCH = "web_search";
-export const URL_CONTEXT = "url_context";
+export { URL_CONTEXT, WEB_SEARCH };
+
+/** The tools' switches, named as the tools are. */
 export const WEB_SWITCHES = [WEB_SEARCH, URL_CONTEXT] as const;
 
 export const WebToolsKind = webSearchPlugin.thing("tools", toolSwitches(WEB_SWITCHES, "Provider web search"));
