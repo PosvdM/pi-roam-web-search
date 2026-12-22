@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import type { ProviderStreams, StreamOptions } from "@earendil-works/pi-roam/v1/worker";
+import { lazyStream, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-roam/v1/worker";
 import { Secrets } from "../native/secrets.ts";
 import type { Raw } from "../native/types.ts";
 import { urlContextTool, webSearchTool } from "../tools.ts";
@@ -83,6 +83,13 @@ describe("an error's text", () => {
 			secrets.redact("https://some%40user:p%2Fword@host.example/ some@user p/word"),
 			"https://[redacted]:[redacted]@host.example/ [redacted] [redacted]",
 		);
+	});
+	it("is withheld when a header is too long to look for", async () => {
+		const session = "session-0123456789abcdef";
+		const cookie = `state=${encodeURIComponent(JSON.stringify({ session, more: '{":,"}'.repeat(3000) }))}`;
+		const text = await shown(`${session} ${cookie}`, { cookie });
+		assert.match(text, WITHHELD);
+		assert.ok(!text.includes("0123456789abcdef") && text.length < 200);
 	});
 	it("is without a value with backslashes, and soon there in a text full of them", () => {
 		const secrets = new Secrets();
@@ -167,6 +174,26 @@ describe("a refusal", () => {
 					assert.ok(text.endsWith(body === "" ? "Forbidden" : body), text.slice(0, 300));
 				}
 			});
+		it(`on ${api} is told once where the provider took the key out of it already`, async () => {
+			fake.answer = (_seen, response) => reply(response, 401, { error: { message: `bad key ${KEY}` } });
+			const code = (streams: ProviderStreams): ProviderStreams => ({
+				...streams,
+				stream: (model, context, options) =>
+					lazyStream(model, async () => {
+						const events = streams.stream(model, context, options);
+						return (async function* () {
+							for await (const event of events) {
+								if (event.type === "error")
+									event.error.errorMessage = event.error.errorMessage?.replaceAll(KEY, "[redacted]");
+								yield event;
+							}
+						})();
+					}),
+			});
+			const { text } = await call("web_search", { query: "q" }, { api, path, code });
+			assert.match(text, /^Error: \w+ API error \(401\): .*bad key \[redacted\]/);
+			assert.equal(text.split("bad key").length, 2);
+		});
 		it(`on ${api} is a failed connection's reason where there was no answer`, async () => {
 			const code = fetching((fetch) => (_input, init) => fetch("http://127.0.0.1:9/", init));
 			const { text } = await call("web_search", { query: "q" }, { api, path, code });

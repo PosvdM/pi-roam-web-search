@@ -72,9 +72,21 @@ export class Secrets {
 		}
 	}
 
-	/** `text` without the learned values, whole: shorten it only afterwards, or a cut key would no longer be found. */
+	/**
+	 * `text` without the learned values, whole: shorten it only afterwards, or a cut key would no longer be found. Never
+	 * throws: a value too long for the engine makes a pattern it refuses in an error that quotes it, so the text is
+	 * withheld.
+	 */
 	redact(text: string): string {
 		if (this.#withhold) return WITHHELD;
+		try {
+			return this.#cut(text);
+		} catch {
+			return WITHHELD;
+		}
+	}
+
+	#cut(text: string): string {
 		// Longest first: a value inside another goes with it.
 		const values = [...this.#values].sort((a, b) => b.length - a.length);
 		if (values.length === 0) return text;

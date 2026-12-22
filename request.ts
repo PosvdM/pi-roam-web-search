@@ -143,7 +143,9 @@ export async function searchWith(models: Models, model: Model<Api>, ask: Ask, se
 			if (refused === undefined || body === undefined) throw failed(why, secrets);
 			const answer = `${label} API error (${refused.status}): ${body || refused.statusText}`;
 			// The request code may have failed at something else since, such as signing in again: that is why, then.
-			throw failed(tells(why, refused, body) ? answer : `${why}\n${answer}`, secrets);
+			// Compared without the keys: a provider's request code may have taken them out of its error already.
+			const same = tells(secrets.redact(why), refused, secrets.redact(body));
+			throw failed(same ? answer : `${why}\n${answer}`, secrets);
 		}
 		const said = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 		const result = await chosen.result(said);
