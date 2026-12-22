@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "posvdm.web-search",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"title": "Provider Web Search / 供应商搜索",
 	"description": "Gives agents web_search and url_context, run by the search tool built into the current model's own provider, with that provider's login. 用当前模型自己的供应商自带的搜索工具联网搜索，不用第三方搜索接口。",
 	"icon": "search",
