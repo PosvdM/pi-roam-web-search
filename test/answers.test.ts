@@ -267,9 +267,34 @@ describe("Gemini's metadata", () => {
 		});
 });
 
-describe("a stop while Google's redirects are followed", () => {
+describe("Google's redirects", () => {
 	afterEach(() => mock.restoreAll());
-	it("stops the call", async () => {
+	it("are all followed, and two to one page are one source", async () => {
+		const redirect = (at: number) => `https://vertexaisearch.cloud.google.com/grounding-api-redirect/${at}`;
+		answer(
+			gemini({
+				...parts("Answer."),
+				finishReason: "STOP",
+				groundingMetadata: {
+					groundingChunks: Array.from({ length: 30 }, (_, at) => web(`Page ${at}`, redirect(at))),
+					groundingSupports: [support(7, 29)],
+				},
+			}),
+		);
+		const real = globalThis.fetch;
+		mock.method(globalThis, "fetch", async (input: Raw, init: Raw) => {
+			const at = /grounding-api-redirect\/(\d+)$/.exec(String(input))?.[1];
+			if (at === undefined) return real(input, init);
+			// The last page is the first one again.
+			return new Response(null, { status: 302, headers: { location: `https://a.example/${Number(at) % 29}` } });
+		});
+		const { text } = await call("web_search", { query: "q" }, GEMINI);
+		assert.match(text, /^Answer\.\[1\]\n/);
+		assert.equal(sourcesIn(text)[0], "1. [Page 29](https://a.example/0)");
+		assert.equal(sourcesIn(text).length, 29);
+	});
+
+	it("stop with the call", async () => {
 		answer(
 			gemini({
 				...parts("Answer."),

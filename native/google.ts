@@ -34,7 +34,7 @@ async function resolveGoogleGroundingRedirectUrls(webs: readonly Web[], signal: 
 	const resolved = new Map<string, string>();
 	const within = AbortSignal.any([signal, AbortSignal.timeout(REDIRECTS_MS)]);
 	await Promise.all(
-		redirectUrls.slice(0, 20).map(async (url) => {
+		redirectUrls.map(async (url) => {
 			try {
 				const response = await fetch(url, { method: "HEAD", redirect: "manual", signal: within });
 				const location = response.headers.get("location");
