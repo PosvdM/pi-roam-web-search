@@ -37,16 +37,16 @@ pi-web-search 支持、本插件不支持的供应商：
 在 macOS 和 Linux 上：
 
 ```sh
-pi-roam plugin install npm:roam-web-search
+pi-roam plugin install npm:pi-roam-web-search
 ```
 
 Windows 版 Pi Roam 没有附带 npm，不能安装 `npm:` 来源，要手动把包解压到插件目录。在 PowerShell 里运行：
 
 ```powershell
-$version = (Invoke-RestMethod https://registry.npmjs.org/roam-web-search/latest).version
-$folder = "$HOME\.config\pi\plugins\roam-web-search"
-$archive = "$env:TEMP\roam-web-search.tgz"
-Invoke-WebRequest "https://registry.npmjs.org/roam-web-search/-/roam-web-search-$version.tgz" -OutFile $archive
+$version = (Invoke-RestMethod https://registry.npmjs.org/pi-roam-web-search/latest).version
+$folder = "$HOME\.config\pi\plugins\pi-roam-web-search"
+$archive = "$env:TEMP\pi-roam-web-search.tgz"
+Invoke-WebRequest "https://registry.npmjs.org/pi-roam-web-search/-/pi-roam-web-search-$version.tgz" -OutFile $archive
 if (Test-Path $folder) { Remove-Item $folder -Recurse }
 New-Item -ItemType Directory $folder | Out-Null
 & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $folder --strip-components=1

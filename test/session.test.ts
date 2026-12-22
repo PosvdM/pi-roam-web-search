@@ -52,8 +52,8 @@ before(async () => {
 		if (asked.includes("tool_result")) return stream(response, claudeSays("Done."));
 		return stream(response, claudeCall("web_search", { query: "node lts?" }));
 	});
-	const dataDir = await mkdtemp(join(tmpdir(), "roam-web-search-"));
-	const installed = join(dataDir, "plugins", "roam-web-search");
+	const dataDir = await mkdtemp(join(tmpdir(), "pi-roam-web-search-"));
+	const installed = join(dataDir, "plugins", "pi-roam-web-search");
 	await mkdir(installed, { recursive: true });
 	await cp(ROOT, installed, {
 		recursive: true,

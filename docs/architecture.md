@@ -103,6 +103,6 @@ npm 包由 GitHub Actions 通过 npm 的 Trusted Publishing（OIDC）发布，�
 2. 在这个提交上创建 GitHub Release，标签写成 `v<版本>`，如 `v0.1.0`。
 3. Release 发布后触发 `.github/workflows/publish.yml`：运行检查和测试，确认标签、`package.json` 和 `plugin.json` 的版本一致，然后运行 `npm publish`。
 
-npm 上的 Trusted Publisher 配置为 GitHub Actions、`PosvdM/roam-web-search`、工作流文件 `publish.yml`、不指定环境。修改工作流文件名后，要在 npm 上删除旧配置并重建。
+npm 上的 Trusted Publisher 配置为 GitHub Actions、`PosvdM/pi-roam-web-search`、工作流文件 `publish.yml`、不指定环境。修改工作流文件名后，要在 npm 上删除旧配置并重建。
 
 `package.json` 的 `files` 决定包里有哪些文件。在根目录以外新增运行时要用的文件夹时，要同步加入。
