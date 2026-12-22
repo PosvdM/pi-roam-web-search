@@ -72,7 +72,7 @@ New-Item -ItemType Directory $folder | Out-Null
 pi-roam apply
 ```
 
-命令里写系统自带 `tar.exe` 的全路径，是因为 Git 附带的 `tar` 会把 `C:` 当成远程主机，解压失败。不需要在解压出的文件夹里运行 `npm install`。更新时重新执行以上步骤。
+命令里写系统自带 `tar.exe` 的全路径，是因为 Git 附带的 `tar` 会把 `C:` 当成远程主机，解压失败。不需要在解压出的文件夹里运行 `npm install`。更新时重新执行以上步骤。更新后插件页可能显示“需要安装”，这是因为 `package.json` 有变化。插件没有需要安装的依赖，可以正常使用，重启 Roam 后提示消失。
 
 安装后，所有会话默认都有 `web_search`，主对话使用 Gemini 时还有 `url_context`。如需确认安装成功，选择一个支持搜索的模型，让 Agent 搜索一条今天的新闻，能看到它调用 `web_search` 并返回结果即可。
 
