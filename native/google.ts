@@ -2,8 +2,22 @@
 // See NOTICE.md.
 
 import { type Adapter, type Ask, searchPrompt } from "./adapter.ts";
-import { deriveSources, pushUniqueSearchResult, sanitizeSearchResults, titleFromUrl } from "./results.ts";
-import type { Raw, SearchResultDetail, Source, StreamResult } from "./types.ts";
+import {
+	insertMarks,
+	type Mark,
+	pushUniqueSearchResult,
+	pushUniqueString,
+	SourceList,
+	sanitizeSearchResults,
+	titleFromUrl,
+} from "./results.ts";
+import type { Raw, SearchResultDetail, StreamResult } from "./types.ts";
+
+/** A page the search found. */
+type Web = { title: string; url: string };
+
+/** A piece of the answer, by its end (in bytes of UTF-8), and the pages it rests on. */
+type Support = { readonly endIndex?: number; readonly text?: string; readonly webs: readonly Web[] };
 
 function isGoogleGroundingRedirect(url: string | undefined): boolean {
 	return !!url && /^https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\//.test(url);
@@ -12,18 +26,9 @@ function isGoogleGroundingRedirect(url: string | undefined): boolean {
 /** How long all redirects together may take: past it, the addresses stay as Google gave them. */
 const REDIRECTS_MS = 10_000;
 
-async function resolveGoogleGroundingRedirectUrls(
-	searchResults: SearchResultDetail[],
-	citations: SearchResultDetail[],
-	signal: AbortSignal,
-) {
-	const redirectUrls = [
-		...new Set(
-			[...searchResults, ...citations]
-				.map((item) => item.url)
-				.filter((url): url is string => isGoogleGroundingRedirect(url)),
-		),
-	];
+/** Gives each of `webs` the address its redirect leads to; rejects with the signal's reason once it is aborted. */
+async function resolveGoogleGroundingRedirectUrls(webs: readonly Web[], signal: AbortSignal): Promise<void> {
+	const redirectUrls = webs.map(({ url }) => url).filter(isGoogleGroundingRedirect);
 	if (redirectUrls.length === 0) return;
 
 	const resolved = new Map<string, string>();
@@ -40,52 +45,58 @@ async function resolveGoogleGroundingRedirectUrls(
 		}),
 	);
 
-	if (resolved.size === 0) return;
-	for (const item of [...searchResults, ...citations]) {
-		if (!item.url) continue;
-		const canonicalUrl = resolved.get(item.url);
-		if (!canonicalUrl) continue;
-		item.url = canonicalUrl;
-		if (!item.title || item.title === "Unknown") item.title = titleFromUrl(canonicalUrl);
+	signal.throwIfAborted();
+
+	for (const web of webs) {
+		const canonicalUrl = resolved.get(web.url);
+		if (canonicalUrl === undefined) continue;
+		web.url = canonicalUrl;
+		if (web.title === "Unknown") web.title = titleFromUrl(canonicalUrl);
 	}
 }
 
-function extractGoogleSearchDetails(groundingMetadata: Raw): {
-	searchQueries: string[];
-	searchResults: SearchResultDetail[];
-	citations: SearchResultDetail[];
-} {
-	const searchQueries = groundingMetadata?.webSearchQueries || [];
-	const chunks = groundingMetadata?.groundingChunks || [];
-	const supports = groundingMetadata?.groundingSupports || [];
-	const searchResults: SearchResultDetail[] = [];
-	const citations: SearchResultDetail[] = [];
-
-	chunks.forEach((chunk: Raw) => {
-		if (!chunk?.web) return;
-		pushUniqueSearchResult(searchResults, {
-			title: chunk.web.title || "Unknown",
-			url: chunk.web.uri || "",
-			source: "google.groundingChunks",
-			type: "web",
-		});
-	});
-
-	supports.forEach((support: Raw) => {
-		for (const index of support?.groundingChunkIndices || []) {
-			const web = chunks[index]?.web;
-			if (!web) continue;
-			pushUniqueSearchResult(citations, {
-				title: web.title || "Unknown",
-				url: web.uri || "",
-				citedText: support?.segment?.text,
-				source: "google.groundingSupports",
-				type: "citation",
-			});
+/**
+ * What all of a stream's grounding metadata says together. It may come in one piece, in several, or be followed by an
+ * empty one, so nothing said once is dropped. A support names its pages by their place in a list of chunks: its own
+ * piece's, or else the nearest one's.
+ */
+function readGrounding(pieces: readonly Raw[]): { searchQueries: string[]; webs: Web[]; supports: Support[] } {
+	const searchQueries: string[] = [];
+	const webs = new Map<string, Web>();
+	const supports: Support[] = [];
+	const webOf = (chunk: Raw): Web | undefined => {
+		const url = chunk?.web?.uri;
+		if (!url) return undefined;
+		let web = webs.get(url);
+		if (web === undefined) {
+			web = { title: chunk.web.title || "Unknown", url };
+			webs.set(url, web);
 		}
-	});
+		return web;
+	};
+	const lists: Raw[][] = pieces.map(({ groundingChunks }) => groundingChunks ?? []);
+	const given = (list: Raw[]) => list.length > 0;
+	for (const [at, piece] of pieces.entries()) {
+		for (const query of piece.webSearchQueries ?? []) pushUniqueString(searchQueries, query);
+		for (const chunk of lists[at]!) webOf(chunk);
+		const chunks = lists.slice(0, at + 1).findLast(given) ?? lists.slice(at + 1).find(given) ?? [];
+		for (const support of piece.groundingSupports ?? [])
+			supports.push({
+				endIndex: support?.segment?.endIndex,
+				text: support?.segment?.text,
+				webs: (support?.groundingChunkIndices ?? [])
+					.map((index: number) => webOf(chunks[index]))
+					.filter((web: Web | undefined) => web !== undefined),
+			});
+	}
+	return { searchQueries, webs: [...webs.values()], supports };
+}
 
-	return { searchQueries, searchResults, citations };
+/** Where byte `end` of `bytes` (UTF-8) is in its text; inside a character, after it. */
+function indexOfByte(bytes: Uint8Array, end: number): number {
+	let at = Math.max(0, end);
+	while (at < bytes.length && (bytes[at]! & 0xc0) === 0x80) at++;
+	return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, at)).length;
 }
 
 const YOUTUBE_REGEX =
@@ -111,11 +122,30 @@ function requestOf(ask: Ask): { parts: Raw[]; tools: Raw[] } {
 	};
 }
 
+/** The chunks of a streamed answer's body. */
+function chunksIn(body: string): Raw[] {
+	return body.split(/\r?\n/).flatMap((line) => {
+		if (!line.startsWith("data:")) return [];
+		try {
+			return [JSON.parse(line.slice(5))];
+		} catch {
+			return [];
+		}
+	});
+}
+
 /** A search, or a look at addresses, in Gemini's protocol. */
 export function googleSearch(ask: Ask): Adapter {
 	let accumulatedText = "";
-	let groundingMetadata: Raw;
-	let urlContextMetadata: Raw;
+	const grounding: Raw[] = [];
+	/** What became of each address, by it: the latest word on it. */
+	const retrievals = new Map<string, Raw>();
+	const readRetrievals = (candidate: Raw) => {
+		const metadata = candidate?.urlContextMetadata ?? candidate?.url_context_metadata;
+		for (const entry of metadata?.urlMetadata ?? metadata?.url_metadata ?? [])
+			retrievals.set(entry.retrievedUrl ?? entry.retrieved_url ?? entry.url, entry);
+	};
+	let body: Promise<string | undefined> | undefined;
 	return {
 		// The parameters of Google's SDK, which writes the body from them.
 		payload: (built: Raw) => {
@@ -129,75 +159,57 @@ export function googleSearch(ask: Ask): Adapter {
 				accumulatedText += part.text;
 				ask.progress(part.text);
 			}
-			if (candidate?.groundingMetadata) groundingMetadata = candidate.groundingMetadata;
-			if (candidate?.urlContextMetadata) urlContextMetadata = candidate.urlContextMetadata;
+			if (candidate?.groundingMetadata) grounding.push(candidate.groundingMetadata);
+			readRetrievals(candidate);
 		},
-		result: async (): Promise<StreamResult> => {
-			const searchDetails = extractGoogleSearchDetails(groundingMetadata);
-			await resolveGoogleGroundingRedirectUrls(searchDetails.searchResults, searchDetails.citations, ask.signal);
-			const searchResults = sanitizeSearchResults(searchDetails.searchResults);
-			const citations = sanitizeSearchResults(searchDetails.citations);
+		// Google's SDK drops the `url_context_metadata` some gateways send, before the events are made.
+		...(ask.tool === "url_context" || ask.urls.length > 0
+			? {
+					body: (text: Promise<string | undefined>) => {
+						body = text;
+					},
+				}
+			: {}),
+		result: async (said: string): Promise<StreamResult> => {
+			const { searchQueries, webs, supports } = readGrounding(grounding);
+			await resolveGoogleGroundingRedirectUrls(webs, ask.signal);
+			if (retrievals.size === 0)
+				for (const chunk of chunksIn((await body) ?? "")) readRetrievals(chunk?.candidates?.[0]);
+
+			const text = accumulatedText.trim() === "" ? said : accumulatedText;
+			const bytes = new TextEncoder().encode(text);
+			const list = new SourceList();
+			const marks: Mark[] = [];
+			const citations: SearchResultDetail[] = [];
+			const inOrder = supports.toSorted((a, b) => (a.endIndex ?? Infinity) - (b.endIndex ?? Infinity) || 0);
+			for (const support of inOrder) {
+				for (const web of support.webs) {
+					const number = list.add(web);
+					if (number !== undefined && support.endIndex !== undefined)
+						marks.push({ index: indexOfByte(bytes, support.endIndex), number });
+					pushUniqueSearchResult(citations, {
+						...web,
+						citedText: support.text,
+						source: "google.groundingSupports",
+						type: "citation",
+					});
+				}
+			}
+			for (const web of webs) list.add(web);
+			const searchResults = sanitizeSearchResults(
+				webs.map((web) => ({ ...web, source: "google.groundingChunks", type: "web" })),
+			);
 			return {
-				text: accumulatedText || "No answer available.",
-				sources: deriveSources(searchResults, citations),
+				text: insertMarks(text, marks),
+				sources: list.sources,
 				providerKind: "google",
-				nativeSearchUsed: searchDetails.searchQueries.length > 0 || searchResults.length > 0,
-				nativeSearchEvents:
-					searchDetails.searchQueries.length > 0 ? ["google.groundingMetadata.webSearchQueries"] : [],
-				searchQueries: searchDetails.searchQueries,
+				nativeSearchUsed: searchQueries.length > 0 || searchResults.length > 0,
+				nativeSearchEvents: searchQueries.length > 0 ? ["google.groundingMetadata.webSearchQueries"] : [],
+				searchQueries,
 				searchResults,
-				citations,
-				groundingMetadata,
-				urlContextMetadata,
+				citations: sanitizeSearchResults(citations),
+				urlContextMetadata: { urlMetadata: [...retrievals.values()] },
 			};
 		},
 	};
-}
-
-// --- Citation Processing (byte-safe) ---
-
-export function applyCitations(text: string, groundingMetadata: Raw): { text: string; sources: Source[] } {
-	const chunks = groundingMetadata?.groundingChunks || [];
-	const supports = groundingMetadata?.groundingSupports || [];
-
-	const sources = chunks
-		.filter((c: Raw) => c.web)
-		.map((c: Raw) => ({ title: c.web.title || "Unknown", url: c.web.uri || "" }));
-
-	if (!supports.length || !sources.length) return { text, sources };
-
-	// Collect insertions, sort descending
-	const insertions = supports
-		.filter((s: Raw) => s.segment?.endIndex !== undefined && s.groundingChunkIndices?.length)
-		.map((s: Raw) => ({
-			index: s.segment.endIndex,
-			marker: s.groundingChunkIndices.map((i: number) => `[${i + 1}]`).join(""),
-		}))
-		.sort((a: Raw, b: Raw) => b.index - a.index);
-
-	// Byte-safe insertion
-	const encoder = new TextEncoder();
-	const decoder = new TextDecoder();
-	const bytes = encoder.encode(text);
-
-	const parts: Uint8Array[] = [];
-	let lastIndex = bytes.length;
-
-	for (const ins of insertions) {
-		const pos = Math.min(ins.index, lastIndex);
-		if (pos < lastIndex) parts.unshift(bytes.subarray(pos, lastIndex));
-		parts.unshift(encoder.encode(ins.marker));
-		lastIndex = pos;
-	}
-	if (lastIndex > 0) parts.unshift(bytes.subarray(0, lastIndex));
-
-	const total = parts.reduce((acc, p) => acc + p.length, 0);
-	const final = new Uint8Array(total);
-	let offset = 0;
-	for (const part of parts) {
-		final.set(part, offset);
-		offset += part.length;
-	}
-
-	return { text: decoder.decode(final), sources };
 }

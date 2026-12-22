@@ -32,6 +32,7 @@ export interface NativeSearchCallDetail {
 }
 
 export interface StreamResult {
+	/** The answer with its marks; empty when the provider gave none. */
 	text: string;
 	sources?: Source[];
 	providerKind?: ProviderKind;
@@ -41,6 +42,7 @@ export interface StreamResult {
 	searchQueries?: string[];
 	searchResults?: SearchResultDetail[];
 	citations?: SearchResultDetail[];
-	groundingMetadata?: Raw;
 	urlContextMetadata?: Raw;
+	/** Why the answer ends before its end: the model's output limit, or a turn the provider paused. */
+	incomplete?: "length" | "pause_turn";
 }

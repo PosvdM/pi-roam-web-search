@@ -4,12 +4,11 @@
 import { type Adapter, type Ask, type SentModel, searchPrompt } from "./adapter.ts";
 import {
 	applyTextCitations,
-	deriveSources,
 	mergeSearchResultMetadata,
-	normalizeCitedSources,
 	pushNativeSearchEvent,
 	pushUniqueSearchResult,
 	sanitizeSearchResults,
+	sourcesOf,
 	titleFromUrl,
 } from "./results.ts";
 import type { NativeSearchCallDetail, Raw, SearchResultDetail, StreamResult } from "./types.ts";
@@ -42,6 +41,20 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 	const nativeSearchEvents: string[] = [];
 	const nativeSearchCalls: NativeSearchCallDetail[] = [];
 	const searchResults: SearchResultDetail[] = [];
+	// The searches whose input is still coming, by their block's index: it comes as pieces of JSON after an empty one.
+	const inputs = new Map<number, { readonly call: NativeSearchCallDetail; json: string }>();
+
+	const readQuery = (index: number) => {
+		const input = inputs.get(index);
+		inputs.delete(index);
+		if (input === undefined || input.json === "") return;
+		try {
+			const { query } = JSON.parse(input.json);
+			if (typeof query === "string") input.call.queries = [query];
+		} catch {
+			// Cut off: the query is only a detail.
+		}
+	};
 
 	const collectSource = (source: Raw) => {
 		if (!source?.url) return;
@@ -74,13 +87,15 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 				} else if (block?.type === "server_tool_use" && block.name === "web_search") {
 					if (nativeSearchCalls.length === 0) progress("Searching the web with Anthropic...\n");
 					pushNativeSearchEvent(nativeSearchEvents, `${kind}.content_block_start.server_tool_use.web_search`);
-					nativeSearchCalls.push({
+					const call: NativeSearchCallDetail = {
 						id: block.id,
 						provider: kind,
 						status: "in_progress",
 						actionType: block.name,
 						queries: typeof block.input?.query === "string" ? [block.input.query] : undefined,
-					});
+					};
+					nativeSearchCalls.push(call);
+					inputs.set(event.index, { call, json: "" });
 				} else if (block?.type === "web_search_tool_result") {
 					pushNativeSearchEvent(nativeSearchEvents, `${kind}.content_block_start.web_search_tool_result`);
 					const call = nativeSearchCalls.find((item) => item.id === block.tool_use_id);
@@ -107,6 +122,9 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 				if (delta?.type === "text_delta") {
 					accumulatedText += delta.text || "";
 					progress(delta.text || "");
+				} else if (delta?.type === "input_json_delta") {
+					const input = inputs.get(event.index);
+					if (input !== undefined) input.json += delta.partial_json || "";
 				} else if (delta?.type === "citations_delta") {
 					const citation = delta.citation;
 					if (citation?.type === "web_search_result_location" && citation.url) {
@@ -121,10 +139,10 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 						pushUniqueSearchResult(searchResults, detail);
 					}
 				}
-			}
+			} else if (event.type === "content_block_stop") readQuery(event.index);
 		},
-		result: (): StreamResult => {
-			const cited = applyTextCitations(accumulatedText || "No answer available.", citations);
+		result: (said: string): StreamResult => {
+			const cited = applyTextCitations(accumulatedText.trim() === "" ? said : accumulatedText, citations);
 			const citationDetails = citations.map((citation) => ({
 				title: citation.title || titleFromUrl(citation.url),
 				url: citation.url,
@@ -136,11 +154,10 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 			const sanitizedSearchResults = sanitizeSearchResults(searchResults);
 			const sanitizedCitations = sanitizeSearchResults(citationDetails);
 			mergeSearchResultMetadata(sanitizedSearchResults, sanitizedCitations);
-			const derivedSources = deriveSources(sanitizedSearchResults, sanitizedCitations);
 
 			return {
 				text: cited.text,
-				sources: cited.sources.length ? normalizeCitedSources(cited.sources) : derivedSources,
+				sources: cited.sources.length ? cited.sources : sourcesOf(sanitizedSearchResults),
 				providerKind: kind,
 				nativeSearchUsed:
 					nativeSearchEvents.length > 0 || nativeSearchCalls.length > 0 || sanitizedSearchResults.length > 0,

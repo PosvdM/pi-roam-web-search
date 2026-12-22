@@ -3,6 +3,7 @@
 // name from a code mode tool's name, and these are offered to the model itself.
 
 import { type Context, contribute, defineFacet, forbidden, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
 	againAll,
@@ -34,7 +35,12 @@ export default defineFacet((host, self) => {
 			() => settings.value,
 			(offered) => urlContext.set(offered),
 		);
-		object.on(settings, () => offer.read());
+		object.on(settings, () => offer.sync());
+		// Gives nothing: the model lists of the providers the agents hold, for the offer.
+		thingHarness(object, ModelProvider, (things) => {
+			offer.hold(things);
+			return {};
+		});
 		const { session } = object.registry(WorkerRuntime).value;
 		const tools = [webSearchTool(session), urlContextTool(session)];
 		// The thing given last: a tool made from an earlier one refuses its call.
@@ -44,7 +50,7 @@ export default defineFacet((host, self) => {
 			nearestNow = nearest?.thing;
 			const follow = {
 				effect: async (_h: unknown, context: Context) => offer.attach(objects, context),
-				ready: () => offer.ready(),
+				ready: (context: Context) => offer.ready(context),
 			};
 			const use = nearest === undefined ? undefined : withTicks(nearest.ref, "use");
 			if (nearest === undefined || use === undefined) return follow;

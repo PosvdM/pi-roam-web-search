@@ -2,7 +2,6 @@
 
 // The text's bound (50 KB, 2000 lines, its start kept) is the tools' `outputLimits`, applied by the harness.
 
-import { applyCitations } from "./google.ts";
 import type { Raw, SearchResultDetail, Source, StreamResult } from "./types.ts";
 
 /** What a tool answers: the text the model reads, and details for the page and the session's record. */
@@ -16,19 +15,6 @@ const ADDITIONAL_RESULTS_LIMIT = 8;
 export interface FailedUrl {
 	url: string;
 	status?: string;
-}
-
-/**
- * Resolve the answer text and sources the same way for every provider: apply
- * Gemini grounding citations (a no-op when there is no grounding metadata) and
- * prefer the provider's own source list when it is non-empty.
- */
-export function resolveCitedText(result: StreamResult): { text: string; sources: Source[] } {
-	const cited = applyCitations(result.text, result.groundingMetadata);
-	return {
-		text: cited.text,
-		sources: result.sources?.length ? result.sources : cited.sources,
-	};
 }
 
 /** Read Gemini's URL Context retrieval status, tolerating camelCase and snake_case keys. */
@@ -49,28 +35,24 @@ export function extractUrlContextStatus(result: StreamResult): { retrieved: stri
 	return { retrieved, failed };
 }
 
-/** Provider search results that are not already represented as sources. */
-export function collectAdditionalSearchResults(
-	result: StreamResult,
-	sources: Source[],
-	options: { dedupe?: boolean } = {},
-): SearchResultDetail[] {
-	const { dedupe = false } = options;
-	const seen = new Set<string>();
-	const collected: SearchResultDetail[] = [];
+/** The provider's search results that aren't among the sources, each address once. */
+export function collectAdditionalSearchResults(result: StreamResult, sources: Source[]): SearchResultDetail[] {
+	const seen = new Set(sources.map(({ url }) => url));
+	return (result.searchResults || []).filter(({ url }) => {
+		if (!url || seen.has(url)) return false;
+		seen.add(url);
+		return true;
+	});
+}
 
-	for (const item of result.searchResults || []) {
-		if (!item.url) continue;
-		if (sources.some((source) => source.url === item.url)) continue;
-		if (dedupe) {
-			const key = `${item.title || ""}\t${item.url}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-		}
-		collected.push(item);
-	}
-
-	return collected;
+/** Says that the answer is only a part, where it is. */
+function appendIncompleteNote(summary: string, { incomplete }: StreamResult): string {
+	if (incomplete === undefined) return summary;
+	const why =
+		incomplete === "length"
+			? "it was cut off at the model's output limit"
+			: "the provider paused the turn before it was finished";
+	return `${summary}\n\n⚠️ This answer is incomplete: ${why}.`;
 }
 
 function appendUrlStatusSection(summary: string, retrieved: string[], failed: FailedUrl[]): string {
@@ -82,9 +64,11 @@ function appendUrlStatusSection(summary: string, retrieved: string[], failed: Fa
 	return result;
 }
 
+/** The sources by their numbers in the text, beside a list the model wrote itself, whose order is its own. */
 function appendSourcesSection(summary: string, sources: Source[]): string {
-	if (sources.length === 0 || summary.includes("## Sources")) return summary;
-	return `${summary}\n\n## Sources\n${sources.map((s, i) => `${i + 1}. [${s.title}](${s.url})`).join("\n")}`;
+	if (sources.length === 0) return summary;
+	const title = summary.includes("## Sources") ? "Cited Sources" : "Sources";
+	return `${summary}\n\n## ${title}\n${sources.map((s, i) => `${i + 1}. [${s.title}](${s.url})`).join("\n")}`;
 }
 
 function appendAdditionalResultsSection(
@@ -125,11 +109,12 @@ function buildResultDetails(
 		nativeSearchUsed: result.nativeSearchUsed,
 		nativeSearchEvents: result.nativeSearchEvents,
 		nativeSearchCalls: result.nativeSearchCalls,
-		searchQueries: result.searchQueries || result.groundingMetadata?.webSearchQueries,
+		searchQueries: result.searchQueries,
 		searchResults: result.searchResults,
 		citations: result.citations,
 		retrieved,
 		failed: failed.length > 0 ? failed : undefined,
+		incomplete: result.incomplete,
 		model: modelId,
 		grounded: sources.length > 0 || (result.searchResults?.length || 0) > 0,
 		resultCount: result.searchResults?.length || sources.length,
@@ -137,11 +122,11 @@ function buildResultDetails(
 }
 
 export function formatWebSearchResult(result: StreamResult, options: { modelId: string }): Formatted {
-	const { text, sources } = resolveCitedText(result);
-	const additionalResults = collectAdditionalSearchResults(result, sources, { dedupe: true });
+	const sources = result.sources ?? [];
+	const additionalResults = collectAdditionalSearchResults(result, sources);
 	const { retrieved, failed } = extractUrlContextStatus(result);
 
-	let summary = text;
+	let summary = appendIncompleteNote(result.text, result);
 	summary = appendUrlStatusSection(summary, retrieved, failed);
 	summary = appendSourcesSection(summary, sources);
 	summary = appendAdditionalResultsSection(summary, additionalResults);
@@ -159,13 +144,13 @@ export function formatWebSearchResult(result: StreamResult, options: { modelId: 
 }
 
 export function formatUrlContextResult(result: StreamResult, options: { modelId: string }): Formatted {
-	const { text, sources } = resolveCitedText(result);
+	const sources = result.sources ?? [];
 	const additionalResults = collectAdditionalSearchResults(result, sources);
 	const { retrieved, failed } = extractUrlContextStatus(result);
 	const hasUrlContextMetadata =
 		retrieved.length > 0 || failed.length > 0 || sources.length > 0 || additionalResults.length > 0;
 
-	let summary = text;
+	let summary = appendIncompleteNote(result.text, result);
 	summary = appendUrlStatusSection(summary, retrieved, failed);
 	if (!hasUrlContextMetadata) {
 		summary += `\n\n## URL Context Verification\n⚠️ No verified URL context metadata was returned by provider ${result.providerKind || "unknown"}. Treat the answer as ungrounded unless sources, retrieved URLs, or searchResults are present in tool details.`;

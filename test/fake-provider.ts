@@ -57,7 +57,7 @@ export function reply(response: ServerResponse, status: number, body: Raw): void
 	response.end(JSON.stringify(body));
 }
 
-const claude = (stop: string, blocks: readonly Raw[]): Raw[] => [
+export const claude = (stop: string, blocks: readonly Raw[]): Raw[] => [
 	{
 		type: "message_start",
 		message: {

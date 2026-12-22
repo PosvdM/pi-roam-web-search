@@ -3,22 +3,9 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { type Api, BACKGROUND_CONTEXT, type Model, withAbortSignal } from "@earendil-works/pi-roam/v1";
-import {
-	anthropicMessagesApi,
-	createModels,
-	createProvider,
-	googleGenerativeAIApi,
-	mistralConversationsApi,
-	openAICompletionsApi,
-	openAIResponsesApi,
-	type ProviderStreams,
-	type StreamOptions,
-	type ToolExecutionApi,
-	type ToolExecutionResult,
-} from "@earendil-works/pi-roam/v1/worker";
-import type { Raw } from "../native/types.ts";
-import { urlContextTool, webSearchTool } from "../tools.ts";
+import type { Api, Model } from "@earendil-works/pi-roam/v1";
+import type { ProviderStreams, StreamOptions } from "@earendil-works/pi-roam/v1/worker";
+import { callOn, HEADER, KEY } from "./call.ts";
 import {
 	claudeSearch,
 	type FakeProvider,
@@ -30,80 +17,12 @@ import {
 	stream,
 } from "./fake-provider.ts";
 
-const KEY = "sk-test-0123456789";
-const HEADER = "configured-header-value";
-
 let fake: FakeProvider;
 beforeEach(async () => {
 	fake = await fakeProvider((_seen, response) => reply(response, 500, { error: "no answer set" }));
 });
 afterEach(() => fake.close());
-
-type Setup = {
-	readonly api: Api;
-	readonly path?: string;
-	readonly model?: Partial<Model<Api>>;
-	readonly provider?: string;
-	readonly thinking?: string;
-	/** The provider's own request code, over pi-ai's of the model's protocol. */
-	readonly code?: (streams: ProviderStreams) => ProviderStreams;
-};
-
-/** Runs tool `name` as a conversation on the model `setup` says. */
-async function call(
-	name: "web_search" | "url_context",
-	args: Raw,
-	{ api, path = "", model = {}, provider = "n_provider", thinking = "off", code = (streams) => streams }: Setup,
-	signal?: AbortSignal,
-): Promise<ToolExecutionResult & { text: string; details: Raw }> {
-	const models = createModels();
-	models.setProvider(
-		createProvider({
-			id: provider,
-			name: "Fake",
-			auth: {
-				apiKey: {
-					name: "key",
-					resolve: async () => ({ auth: { apiKey: KEY, headers: { "x-gateway-pass": HEADER } } }),
-				},
-			},
-			api: {
-				"anthropic-messages": code(anthropicMessagesApi()),
-				"openai-responses": code(openAIResponsesApi()),
-				"openai-completions": openAICompletionsApi(),
-				"google-generative-ai": code(googleGenerativeAIApi()),
-				"mistral-conversations": mistralConversationsApi(),
-			},
-			models: [
-				{
-					id: "m1",
-					name: "Model",
-					api,
-					provider,
-					baseUrl: `${fake.url}${path}`,
-					reasoning: false,
-					input: ["text"],
-					cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-					contextWindow: 100_000,
-					maxTokens: 9000,
-					...model,
-				} as Model<Api>,
-			],
-		}),
-	);
-	const outputs: string[] = [];
-	const stub = {
-		conversationId: 1,
-		models,
-		agent: async () => ({ model: { provider, modelId: model.id ?? "m1" }, thinkingLevel: thinking }),
-		output: (text: string) => void outputs.push(text),
-	} as unknown as ToolExecutionApi;
-	const tool = name === "web_search" ? webSearchTool("s1") : urlContextTool("s1");
-	const context = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
-	const result = (await tool.execute(args, stub, context)) as ToolExecutionResult;
-	const text = result.output?.map((part) => (part.type === "text" ? part.text : "")).join("") ?? "";
-	return { ...result, text, details: result.details };
-}
+const call = callOn(() => fake);
 
 describe("anthropic-messages", () => {
 	it("asks for Anthropic's search with the login's key and the configured headers, and cites its sources", async () => {

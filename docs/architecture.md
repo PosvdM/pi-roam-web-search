@@ -8,7 +8,7 @@
 | --- | --- |
 | `contract.ts`、`server.ts`、`web.tsx`、`messages.ts` | `posvdm.web-search.tools` 这种 Agent 工具：开关、设置页和记录里的卡片，用 Roam 的 `toolSwitches` 系列函数实现 |
 | `worker.ts` | 会话进程里的入口，按开关和模型提供两个工具 |
-| `url-context-offer.ts` | 判断会话是否提供 `url_context` |
+| `url-context-offer.ts` | 按主对话的模型判断会话是否提供 `url_context` |
 | `tools.ts` | 工具的参数、说明和错误信息 |
 | `request.ts` | 发送一次搜索 |
 | `native/` | 各协议的请求体、来源解析和结果格式，大部分移植自 pi-web-search |
@@ -19,38 +19,73 @@
 
 - `onPayload`：把请求体换成搜索请求。保留 pi-ai 为 Anthropic 生成的 `system`（订阅登录必需）、`betas` 和 `fallbacks`。
 - `onProviderStreamEvent`：读取供应商的原始事件。pi-ai 整理后的回答不含来源。
-- `fetch`：记下请求头里的值，供错误信息脱敏；HTTP 出错时保留服务返回的原文。请求本身原样转交。
+- `fetch`：记下地址和请求头里的值，供错误信息脱敏；延长等待时间；复制一份 HTTP 错误的正文。请求的内容不变，响应原样交还。
 
 约束：
 
 - 不读取 `model.baseUrl` 拼接网址。它的含义由模型提供商决定，例如 pi-endpoints 给出的是不带 `/v1` 的服务根地址。
 - 不把请求改发到其他地址，否则会绕过模型提供商的地址检查。因此不支持 DeepSeek 和 Ollama Cloud。
-- 3xx 响应原样交还，由模型提供商的请求代码决定是否跟随。
+- 所有响应原样交还给模型提供商的请求代码，由它决定是否跟随跳转、遇到 401 时是否重新登录再试。只有整次调用最终失败时，才使用最后一次 HTTP 错误的正文。
 - 使用 `stream()`，不使用 `streamSimple()`。后者会让 Roam 把搜索当成对话请求来保持提示缓存。
 - 供应商的身份以 `onPayload` 收到的模型为准，那里的 `provider` 是 pi-ai 的供应商 id；其他地方的 `provider` 是模型提供商在 Roam 里的编号。
 
 会话的思考档位只用于 OpenAI 的请求，按模型的 `thinkingLevelMap` 转换。关闭思考时不发送 `reasoning`，因为部分模型拒绝 `none`。
 
+### 等待时间
+
+Node 的 `fetch` 在 5 分钟没有数据时放弃请求，响应头之前和正文的两段数据之间都是如此，pi-ai 的 `timeoutMs` 无法延长它。`native/patience.ts` 通过 `fetch` 的 `dispatcher` 选项把这两个限制设为 15 分钟，再转交给进程原有的 dispatcher，因此代理设置仍然有效。Google 的 SDK 用同样的方法取消限制。Node 不提供全局 dispatcher 时，仍按 5 分钟处理。
+
+### 重启
+
+两个工具都不设 `replay: "safe"`。搜索是付费请求，重启后自动重做会在用户不知情时再次收费；不设时，Agent 收到搜索被中断的结果。
+
+## 回答和引用
+
+正文的编号必须与 Sources 的条目对应。各协议都先把来源加入 `SourceList`（解析跳转、规范化地址、去重、排除压缩包等不是网页的地址），再用它返回的编号插入标记。列表确定后不再排序或过滤，没有列入的来源不插编号。
+
+- **OpenAI**：回答按 `output_index` 和 `content_index` 分段，引用位置从所在段落的开头算起。GitHub Copilot 的每个事件带有不同的 `item_id`，因此只在没有 `output_index` 时才使用它。最终响应里的条目按文字匹配到段落，因为有的网关会省略部分条目，使序号改变。
+- **Gemini**：引用位置按 UTF-8 字节计算。元数据可能分几次到达，最后还可能跟一个空对象，因此合并所有片段。Google 的 SDK 会丢弃 `url_context_metadata` 这种写法，读取网址时从响应正文的副本里读取它。
+- **Anthropic**：搜索词在 `input_json_delta` 里分段到达，`content_block_start` 里的 `input` 通常是空对象。
+- **Grok**：正文自带 `[[n]](网址)`，编号改为列表里的编号。
+
+没有收到流式文字时，使用最终消息里的文字；仍然没有时返回错误，并保留用量。
+
 ## `url_context` 的提供范围
 
-Roam 的工具注册在会话上，同一会话的对话共用一份，不能按对话的模型分别隐藏。`UrlContextOffer` 从 `SessionSettings` 取得会话和各对话选择的模型，向 `SessionModels` 读取它们的协议，只要有一个支持就提供。模型或模型提供商变化时重新判断。调用时按发起对话的模型再检查一次。
+Roam 的工具注册在会话上，同一会话的对话共用一份，不能按对话的模型分别隐藏。工具列表在提示词的最前面，每次变化都可能使主对话的整段缓存重新写入，因此只由主对话的模型决定，子代理和分支不影响它。调用时按发起对话的模型再检查一次。
+
+`UrlContextOffer` 从 `SessionSettings` 取得主对话的模型，向 `SessionModels` 读取它的协议。Roam 同时调用 `effect` 和 `ready`，不保证先后，设置变化的通知也可能晚于 `ready`，因此 `ready` 先核对当前的设置，再等到按当前设置和模型列表完成的读取。提供商列表、主对话所用提供商的模型列表或其刷新时间变化时重新读取。只修改某个模型的协议而模型列表不变时，要到下次切换模型或会话进程重启后才生效，因为公开接口不通知这种变化。
 
 ## 脱敏
 
-Roam 自带的模型提供商会清理错误信息里的密钥，其他插件的不一定会，而且 `request.ts` 保留的 HTTP 错误原文不经过它们。`native/secrets.ts` 因此把请求头里除固定用途以外的值都从错误信息里去掉；密钥短到无法可靠去除时，整段不显示。
+Roam 自带的模型提供商会清理错误信息里的密钥，其他插件的不一定会，而且 `request.ts` 保留的 HTTP 错误原文不经过它们。`native/secrets.ts` 因此自行处理，长度规则与 Roam 的 `held-provider.ts` 相同：
+
+- 除协议固定使用的请求头以外，所有请求头的值都去掉；短于 4 个字符时无法可靠去除，整段不显示。
+- `User-Agent`、`X-Title` 等标明客户端的请求头只去掉 8 个字符以上的值，因为 pi 自己会填入 `pi` 这样的短名称。pi-ai 增加这类请求头时要同步加入列表，否则短值会使所有错误都不显示。
+- `Cookie` 按每一项的值处理，短值连同名称一起去掉，不会使整段不显示。`Authorization` 类请求头还单独去掉第一个词之后的部分。
+- 地址里的用户名、密码和名称像密钥的查询参数也去掉。
+- 每个值同时匹配原文、百分号编码和 JSON 转义（包括 `\/` 和 `\u0026`）的写法。
+
+先对全文脱敏再截断，否则跨过截断处的密钥无法识别。pi-ai 已经截断的错误，另外去掉末尾残留的密钥开头。
 
 ## 与 pi-web-search 的差异
 
 - 不支持 DeepSeek、Ollama Cloud 和 Antigravity，不读取 `web-search.json`。
-- 失败的结果标为错误（`isError`），文字内容相同。
+- `url_context` 只在主对话使用 Gemini 时提供。
+- 失败的结果标为错误（`isError`）。没有得到回答时返回错误，不返回 “No answer available.”。
+- 回答不完整时注明原因，拒答的内容会显示。
+- 引用编号与 Sources 一致，同一网址只列一次。pi-web-search 的 Gemini 编号按搜索结果的顺序、来源按引用的顺序，过滤来源后编号也不更新。
 - OpenAI 的回答分成多段时，段间空一行，引用编号按所在段落计算位置。pi-web-search 按整篇计算，编号会插到错误的位置。
-- 结果的详情不含供应商原始数据，以免会话记录过大。
+- 模型自己写了 “## Sources” 时，编号对应的列表以 “## Cited Sources” 列出，pi-web-search 会省略它。
+- Gemini 分几次给出的元数据合并使用，pi-web-search 只保留最后一次。
+- 详情里有 Claude 的搜索词，不含供应商原始数据，以免会话记录过大。
 - 解析 Google 来源的跳转链接最多用 10 秒，超时保留原链接。
 
 ## 测试
 
-- `test/tools.test.ts`：用 pi-ai 真实的请求代码访问本机的假服务，覆盖请求体、来源、取消、脱敏和不支持的模型，以及自己拼接网址的模型提供商。
-- `test/session.test.ts`：启动真实的 Roam 服务和会话进程，把插件复制进插件目录，验证登录、切换模型和开关。
+- `test/tools.test.ts`、`test/answers.test.ts`、`test/requests.test.ts`：经 `test/call.ts` 用 pi-ai 真实的请求代码访问本机的假服务，分别覆盖请求体和不支持的模型、回答和引用、脱敏和等待时间等请求过程。
+- `test/url-context-offer.test.ts`：模拟 Roam 的调用顺序，检查 `url_context` 的判断和就绪时机。
+- `test/session.test.ts`：启动真实的 Roam 服务和会话进程，把插件复制进插件目录，验证登录、切换模型、开关和搜索途中的重启。
 - `test/links.mjs`：在 Windows 上让 `pi-roam plugin check` 使用目录联接。普通账户没有创建符号链接的权限，直接运行会报 `EPERM`。
 
 开发依赖使用 1.11.0。升级依赖或改动请求部分后，也要在 1.10.0 上运行测试，它是 `peerDependencies` 允许的最低版本，npm 上没有发布，需要从已安装的 Roam 里复制 `node_modules`。

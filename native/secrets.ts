@@ -1,8 +1,11 @@
-// Keeps keys out of the errors a tool shows. The tools never ask for a key: they learn the values from the headers of
-// the requests they watch, only to cut them out of what a server or a transport may echo.
+// Keeps keys out of the errors a tool shows. The tools never ask for a key: they learn the values from the requests
+// they watch (headers and address), only to cut them out of what a server or a transport may echo.
+//
+// The rule for headers is Roam's own (its providers plugin's `held-provider.ts`): every value is cut out, and one too
+// short to cut out without cutting ordinary words withholds the text whole.
 
-/** Headers whose values are the request code's own words, never a login's or a person's. */
-const PLAIN = new Set([
+/** Headers of the protocols themselves: their values are ordinary words of an error. */
+const PROTOCOL = new Set([
 	"accept",
 	"accept-encoding",
 	"accept-language",
@@ -12,47 +15,137 @@ const PLAIN = new Set([
 	"content-encoding",
 	"content-length",
 	"content-type",
+	"copilot-vision-request",
+	"openai-beta",
+	"openai-intent",
+	"x-goog-api-client",
+	"x-initiator",
+	"x-server-timeout",
+]);
+
+/** Headers that name the client. A person may put anything there, so a long value is cut out; a short one is a name. */
+const CLIENT = new Set([
 	"copilot-integration-id",
 	"editor-plugin-version",
 	"editor-version",
 	"http-referer",
-	"openai-beta",
-	"openai-intent",
 	"originator",
 	"user-agent",
 	"x-app",
-	"x-goog-api-client",
-	"x-initiator",
+	"x-billing-invoke-origin",
+	"x-opencode-client",
+	"x-openrouter-categories",
+	"x-openrouter-title",
 	"x-title",
 ]);
 
-const SENSITIVE = /auth|key|token|secret|cookie|credential|password/i;
+/** The shortest value cut out of a text, and the shortest of a client's name. */
+const SECRET_MIN = 4;
+const CLIENT_MIN = 8;
+
+/** The names of an address's parameters that carry a login. */
+const SENSITIVE_PARAMETER = /auth|key|token|secret|cookie|credential|pass|pwd|session|^code$|(^|[-_])sig(nature)?$/i;
+
+const WITHHELD = "The provider refused the request. Its answer isn't shown: it could quote a key.";
+
+/** How pi-ai ends an error text it shortened. */
+const SHORTENED = /\.\.\. \[truncated \d+ chars\]/;
 
 export class Secrets {
 	readonly #values = new Set<string>();
-	/** A secret too short to cut out without cutting ordinary words was sent: error texts are withheld whole. */
+	/** A secret too short to cut out was sent: error texts are withheld whole. */
 	#withhold = false;
 
-	learn(headers: Headers): void {
+	/** Learns a request's address and headers. */
+	learn(url: string, headers: Headers): void {
+		this.#address(url);
 		for (const [name, value] of headers) {
-			if (PLAIN.has(name) || name.startsWith("x-stainless-")) continue;
-			const sensitive = SENSITIVE.test(name);
-			for (const form of [value, value.replace(/^\S+\s+/, "")]) {
-				if (form.length >= (sensitive ? 4 : 8)) {
-					this.#values.add(form);
-					this.#values.add(encodeURIComponent(form));
-					this.#values.add(JSON.stringify(form).slice(1, -1));
-				} else if (sensitive && form.length > 0) this.#withhold = true;
+			if (PROTOCOL.has(name) || name.startsWith("x-stainless-")) continue;
+			if (CLIENT.has(name)) {
+				if (value.length >= CLIENT_MIN) this.#values.add(value);
+			} else if (name === "cookie") this.#cookies(value);
+			else {
+				this.#secret(value);
+				// "Bearer <key>": a server may echo the key alone.
+				if (name.endsWith("authorization")) this.#secret(value.replace(/^\S+\s+/, ""));
 			}
 		}
 	}
 
+	/** `text` without the learned values, whole: shorten it only afterwards, or a cut key would no longer be found. */
 	redact(text: string): string {
-		if (this.#withhold) return "The provider refused the request. Its answer isn't shown: it could quote a key.";
-		let clean = text;
+		if (this.#withhold) return WITHHELD;
 		// Longest first: a value inside another goes with it.
-		for (const value of [...this.#values].sort((a, b) => b.length - a.length))
-			clean = clean.replaceAll(value, "[redacted]");
-		return clean;
+		const values = [...this.#values].sort((a, b) => b.length - a.length);
+		if (values.length === 0) return text;
+		const clean = text.replace(new RegExp(values.map(patternOf).join("|"), "g"), "[redacted]");
+		const end = clean.search(SHORTENED);
+		return end < 0 ? clean : withoutCutValue(clean.slice(0, end), values) + clean.slice(end);
 	}
+
+	#secret(value: string): void {
+		if (value.length >= SECRET_MIN) this.#values.add(value);
+		else if (value.length > 0) this.#withhold = true;
+	}
+
+	/** Each cookie's value; a short one (`a=1`) is a setting, not a login, and goes with its name. */
+	#cookies(header: string): void {
+		for (const pair of header.split(";").map((part) => part.trim())) {
+			const value = pair.slice(pair.indexOf("=") + 1).replace(/^"(.*)"$/, "$1");
+			for (const form of value.length >= SECRET_MIN ? [value, decoded(value)] : [pair])
+				if (form.length >= SECRET_MIN) this.#values.add(form);
+		}
+	}
+
+	#address(url: string): void {
+		if (!URL.canParse(url)) return;
+		const { username, password, searchParams } = new URL(url);
+		for (const form of [username, decoded(username)]) if (form.length >= SECRET_MIN) this.#values.add(form);
+		for (const form of [password, decoded(password)]) this.#secret(form);
+		for (const [name, value] of searchParams) if (SENSITIVE_PARAMETER.test(name)) this.#secret(value);
+	}
+}
+
+function decoded(text: string): string {
+	try {
+		return decodeURIComponent(text);
+	} catch {
+		return text;
+	}
+}
+
+/**
+ * `value` in each way a server may write it: as it is, percent-encoded, and escaped in JSON (`\/`, `\"`, `\u0026`),
+ * also JSON inside JSON.
+ */
+function patternOf(value: string): string {
+	return [...value]
+		.map((char) => {
+			if (/[A-Za-z0-9]/.test(char)) return char;
+			const literal = char === "\\" ? "\\\\+" : `\\\\*${char.replace(/[.*+?^${}()|[\]/-]/, "\\$&")}`;
+			const units = char
+				.split("")
+				.map((unit) => `\\\\+u${anyCase(unit.charCodeAt(0).toString(16).padStart(4, "0"))}`);
+			const forms = [literal, units.join(""), percent(char)];
+			if (char === " ") forms.push("\\+");
+			return `(?:${forms.join("|")})`;
+		})
+		.join("");
+}
+
+function percent(char: string): string {
+	return [...new TextEncoder().encode(char)].map((byte) => `%${anyCase(byte.toString(16).padStart(2, "0"))}`).join("");
+}
+
+function anyCase(hex: string): string {
+	return hex.replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
+}
+
+/** `text`, cut short by someone else, without the start of a value it may end with. */
+function withoutCutValue(text: string, values: readonly string[]): string {
+	let cut = 0;
+	for (const value of values)
+		for (let length = value.length - 1; length >= SECRET_MIN && length > cut; length--)
+			if (text.endsWith(value.slice(0, length))) cut = length;
+	return cut === 0 ? text : `${text.slice(0, -cut)}[redacted]`;
 }

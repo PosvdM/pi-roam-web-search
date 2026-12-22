@@ -21,7 +21,10 @@ export interface Adapter {
 	/** The body to send, made from the one pi-ai built. */
 	payload(built: Raw): Raw;
 	event(event: Raw): void;
-	result(): StreamResult | Promise<StreamResult>;
+	/** Given where an adapter needs what the events leave out: the answer's body as sent (`undefined`: not read whole). */
+	body?(text: Promise<string | undefined>): void;
+	/** The answer; `said` is the text of pi-ai's own message, for request code that hands over no events. */
+	result(said: string): StreamResult | Promise<StreamResult>;
 }
 
 export type SentModel = Model<Api>;
@@ -29,10 +32,4 @@ export type SentModel = Model<Api>;
 /** The prompt of a search. */
 export function searchPrompt({ query, urls }: Pick<Ask, "query" | "urls">): string {
 	return urls.length === 0 ? query : `${query}\n\nAlso analyze these URLs:\n${urls.join("\n")}`;
-}
-
-/** An answer that isn't a success, as the error the tool shows. */
-export async function httpError(label: string, response: Response): Promise<Error> {
-	const text = (await response.text().catch(() => "")).slice(0, 8000);
-	return new Error(`${label} API error (${response.status}): ${text || response.statusText}`);
 }

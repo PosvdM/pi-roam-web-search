@@ -18,9 +18,12 @@ import { URL_CONTEXT, WEB_SEARCH } from "./contract.ts";
 import type { Ask } from "./native/adapter.ts";
 import { type Formatted, formatUrlContextResult, formatWebSearchResult } from "./native/format.ts";
 import { SUPPORTED, supportsUrlContext } from "./native/kinds.ts";
-import { searchWith, UnsupportedModel } from "./request.ts";
+import { NoAnswer, searchWith, UnsupportedModel } from "./request.ts";
 
 const MAX_URLS = 20;
+
+// Neither tool is `replay: "safe"`: each search is paid for, so one a restart interrupted is reported as interrupted and
+// the agent decides whether to search again.
 
 /** The answer's bound, its start kept: 50 KB and 2000 lines. */
 const OUTPUT_LIMITS = { maxBytes: 50 * 1024, maxLines: 2000, retain: "head" } as const;
@@ -37,8 +40,6 @@ export function webSearchTool(session: string): DirectTool {
 			query: described(str(), "The search query or question to answer"),
 			urls: opt(described(arr(str(), { max: MAX_URLS }), "Additional URLs to analyze along with search (up to 20)")),
 		}),
-		// A read: a restart runs it again.
-		replay: "safe",
 		outputLimits: OUTPUT_LIMITS,
 		execute: ({ query, urls = [] }, api, context) => {
 			api.output(
@@ -64,7 +65,6 @@ export function urlContextTool(session: string): DirectTool {
 				"Public URLs to analyze (web pages, documents, images, YouTube videos, etc).",
 			),
 		}),
-		replay: "safe",
 		outputLimits: OUTPUT_LIMITS,
 		execute: ({ query, urls }, api, context) => {
 			api.output(`Analyzing ${urls.length} URL${urls.length > 1 ? "s" : ""}...\n`);
@@ -108,7 +108,8 @@ async function run(
 		// Stopped: the harness answers the call.
 		signal.throwIfAborted();
 		if (error instanceof UnsupportedModel) return unsupported(api, model);
-		return failed(`Error: ${error instanceof Error ? error.message : String(error)}`, { error: true });
+		const result = failed(`Error: ${error instanceof Error ? error.message : String(error)}`, { error: true });
+		return error instanceof NoAnswer ? { ...result, usage: error.usage } : result;
 	}
 }
 

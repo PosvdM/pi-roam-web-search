@@ -172,15 +172,20 @@ it("searches with the conversation's model and login, and offers url_context onl
 	assert.deepEqual(t.errors, []);
 });
 
-it("gives no tool a place switched off", async () => {
+/** Turns `web_search` on or off for the whole Pi. */
+async function switchSearch(on: boolean): Promise<void> {
 	const by = await owner(t, context);
 	await (await t.client(by, context)).root(async (ctx) => {
 		const pi = await asServer(async (server) => (await server.get(Things, {})).pi({}, server));
 		const things = await ctx.get(ThingsList, { workspace: pi, kind: WebToolsKind.name, from: "" });
 		const { rows } = await until(things.list, (list) => list.rows.length > 0, within("the seeded thing", ctx));
 		const seeded = await ctx.get(WebToolsKind.contract, { workspace: pi, thing: idOf(WebToolsKind, rows[0]!)! });
-		await withTicks(seeded, "edit")!.switchTool({ tool: "web_search", on: false }, ctx);
+		await withTicks(seeded, "edit")!.switchTool({ tool: "web_search", on }, ctx);
 	}, context);
+}
+
+it("gives no tool a place switched off", async () => {
+	await switchSearch(false);
 	fake.seen.length = 0;
 	const gemini = {
 		provider: await providerNamed("gemini"),
@@ -190,4 +195,37 @@ it("gives no tool a place switched off", async () => {
 	await converse(await sessionOn(gemini));
 	const offered = toolNames(fake.seen[0]!);
 	assert.ok(!offered.includes("web_search") && offered.includes("url_context"));
+});
+
+it("doesn't search again after a restart: the agent hears that the search was interrupted", async () => {
+	const claude = {
+		provider: await providerNamed("claude"),
+		model: ids.model("claude-test"),
+		thinking: "off",
+	} as const;
+	await switchSearch(true);
+	const usual = fake.answer;
+	const searches = () => fake.seen.filter(({ body }) => body.tools?.[0]?.type === "web_search_20260209").length;
+	const isSearch = ({ body }: Seen) => body.tools?.[0]?.type === "web_search_20260209";
+	fake.seen.length = 0;
+	let searching: () => void = () => {};
+	const reached = new Promise<void>((resolve) => {
+		searching = resolve;
+	});
+	// The search never answers.
+	fake.answer = (seen, response) => (isSearch(seen) ? searching() : usual(seen, response));
+	const session = await sessionOn(claude);
+	const answered = converse(session).catch(() => undefined);
+	await reached;
+	await t.restart(context);
+	await answered;
+	const until = Date.now() + 30_000;
+	while (!fake.seen.some(({ body }) => JSON.stringify(body.messages?.at(-1)).includes("tool_result"))) {
+		assert.ok(Date.now() < until, "the conversation went on");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+	fake.answer = usual;
+	assert.equal(searches(), 1);
+	const told = fake.seen.find(({ body }) => JSON.stringify(body.messages?.at(-1)).includes("tool_result"));
+	assert.match(JSON.stringify(told!.body.messages.at(-1)), /interrupted/i);
 });

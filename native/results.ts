@@ -2,15 +2,6 @@
 
 import type { SearchResultDetail, Source } from "./types.ts";
 
-export function pushUniqueSource(sources: Source[], source: Source): number {
-	const url = source.url || "";
-	const title = source.title || "Unknown";
-	const existingIndex = sources.findIndex((s) => s.url === url && s.title === title);
-	if (existingIndex >= 0) return existingIndex;
-	sources.push({ title, url });
-	return sources.length - 1;
-}
-
 export function pushUniqueString(values: string[], value: string | undefined | null) {
 	if (!value || values.includes(value)) return;
 	values.push(value);
@@ -119,93 +110,95 @@ export function sanitizeSearchResults(results: SearchResultDetail[]): SearchResu
 	return sanitized;
 }
 
-export function deriveSources(searchResults: SearchResultDetail[], citations: SearchResultDetail[] = []): Source[] {
-	const sources: Source[] = [];
-	for (const item of [...citations, ...searchResults]) {
-		if (!item.url) continue;
-		const url = normalizeSearchUrl(item.url);
-		if (isLikelyJunkSearchUrl(url)) continue;
-		pushUniqueSource(sources, {
-			title: item.title || titleFromUrl(url),
-			url,
-		});
+const UNTITLED = "Unknown";
+
+/**
+ * The sources an answer lists, each address once, and the number of each: a mark in the text is made from the number
+ * given here, so the list is never sorted or filtered afterwards.
+ */
+export class SourceList {
+	readonly sources: Source[] = [];
+
+	/** The number of `source`, listed now if it is new; `undefined` for one that isn't listed (no page to read). */
+	add({ title, url }: { title?: string; url?: string }): number | undefined {
+		if (!url) return undefined;
+		const address = normalizeSearchUrl(url);
+		if (isLikelyJunkSearchUrl(address)) return undefined;
+		const standIn = titleFromUrl(address);
+		const at = this.sources.findIndex((source) => source.url === address);
+		if (at < 0) return this.sources.push({ title: title || standIn, url: address });
+		const known = this.sources[at]!;
+		// The same page named later: a stream may give the address first and its title at the end.
+		if (title && (known.title === standIn || known.title === UNTITLED)) known.title = title;
+		return at + 1;
 	}
-	return sources;
 }
 
-export function normalizeCitedSources(sources: Source[]): Source[] {
-	return sources
-		.map((source) => ({ ...source, url: normalizeSearchUrl(source.url) }))
-		.filter((source) => !isLikelyJunkSearchUrl(source.url));
-}
+/** A source's number, to be put into the text at `index`. */
+export type Mark = { readonly index: number; readonly number: number };
 
-export function preserveInlineCitations(
-	text: string,
-	citations: Array<{ endIndex?: number; title: string; url: string }>,
-): { text: string; sources: Source[] } {
-	const sources: Source[] = [];
-	for (const citation of citations) {
-		if (citation.url) pushUniqueSource(sources, { title: citation.title, url: citation.url });
+/** `text` with each of `marks` at its place, once, in the order given. */
+export function insertMarks(text: string, marks: readonly Mark[]): string {
+	const places = new Map<number, Set<number>>();
+	for (const { index, number } of marks) {
+		const at = Math.max(0, Math.min(index, text.length));
+		places.set(at, (places.get(at) ?? new Set()).add(number));
 	}
-	return { text, sources };
+	let result = text;
+	for (const [at, numbers] of [...places].sort(([a], [b]) => b - a))
+		result = result.slice(0, at) + [...numbers].map((number) => `[${number}]`).join("") + result.slice(at);
+	return result;
 }
 
+/** An answer's text with its marks, and the sources they number. */
+export type Cited = { text: string; sources: Source[] };
+
+/** Grok cites in the text itself, as `[[1]](address)`: its numbers become the list's. */
+export function numberInlineCitations(text: string, citations: ReadonlyArray<{ title: string; url: string }>): Cited {
+	const list = new SourceList();
+	for (const citation of citations) list.add(citation);
+	const numbered = text.replace(/\[\[\d+\]\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/g, (_mark, url: string) => {
+		const number = list.add({ url });
+		return number === undefined ? `[${titleFromUrl(url)}](${url})` : `[[${number}]](${url})`;
+	});
+	return { text: numbered, sources: list.sources };
+}
+
+/** Marks each citation at its end in the text; one without a place is only listed. */
 export function applyIndexCitations(
 	text: string,
-	citations: Array<{ endIndex?: number; title: string; url: string }>,
-): { text: string; sources: Source[] } {
-	const sources: Source[] = [];
-	const insertions = citations
-		.filter((c) => c.url && c.endIndex !== undefined)
-		.map((c) => ({
-			index: Math.max(0, Math.min(c.endIndex!, text.length)),
-			marker: `[${pushUniqueSource(sources, { title: c.title, url: c.url }) + 1}]`,
-		}))
-		.sort((a, b) => b.index - a.index);
-
-	let result = text;
-	const seen = new Set<string>();
-	for (const insertion of insertions) {
-		const key = `${insertion.index}:${insertion.marker}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		result = result.slice(0, insertion.index) + insertion.marker + result.slice(insertion.index);
+	citations: ReadonlyArray<{ endIndex?: number; title: string; url: string }>,
+): Cited {
+	const list = new SourceList();
+	const marks: Mark[] = [];
+	const placed = citations.filter(({ endIndex }) => endIndex !== undefined);
+	for (const citation of [...placed, ...citations.filter(({ endIndex }) => endIndex === undefined)]) {
+		const number = list.add(citation);
+		if (number !== undefined && citation.endIndex !== undefined) marks.push({ index: citation.endIndex, number });
 	}
-
-	// Preserve sources that had no end index.
-	for (const citation of citations) {
-		if (citation.url) pushUniqueSource(sources, { title: citation.title, url: citation.url });
-	}
-
-	return { text: result, sources };
+	return { text: insertMarks(text, marks), sources: list.sources };
 }
 
+/** Marks each citation after the text it quotes; one whose quote isn't in the answer is only listed. */
 export function applyTextCitations(
 	text: string,
-	citations: Array<{ citedText?: string; title: string; url: string }>,
-): { text: string; sources: Source[] } {
-	const sources: Source[] = [];
-	const insertions: Array<{ index: number; marker: string }> = [];
-	const usedRanges = new Set<string>();
-
+	citations: ReadonlyArray<{ citedText?: string; title: string; url: string }>,
+): Cited {
+	const list = new SourceList();
+	const marks: Mark[] = [];
 	for (const citation of citations) {
-		if (!citation.url) continue;
-		const marker = `[${pushUniqueSource(sources, { title: citation.title, url: citation.url }) + 1}]`;
-		const citedText = citation.citedText?.trim();
-		if (!citedText) continue;
-		const index = text.indexOf(citedText);
-		if (index < 0) continue;
-		const end = index + citedText.length;
-		const key = `${end}:${marker}`;
-		if (usedRanges.has(key)) continue;
-		usedRanges.add(key);
-		insertions.push({ index: end, marker });
+		const number = list.add(citation);
+		const quote = citation.citedText?.trim();
+		if (number === undefined || !quote) continue;
+		const start = text.indexOf(quote);
+		if (start >= 0) marks.push({ index: start + quote.length, number });
 	}
+	return { text: insertMarks(text, marks), sources: list.sources };
+}
 
-	let result = text;
-	for (const insertion of insertions.sort((a, b) => b.index - a.index)) {
-		result = result.slice(0, insertion.index) + insertion.marker + result.slice(insertion.index);
-	}
-
-	return { text: result, sources };
+/** The sources of an answer that cites nothing: the pages its search found. */
+export function sourcesOf(searchResults: readonly SearchResultDetail[]): Source[] {
+	const list = new SourceList();
+	for (const result of searchResults) list.add(result);
+	return list.sources;
 }

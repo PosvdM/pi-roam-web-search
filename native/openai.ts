@@ -6,14 +6,13 @@ import { type Adapter, type Ask, type SentModel, searchPrompt } from "./adapter.
 import { providerKindOf, searchDialectOf } from "./kinds.ts";
 import {
 	applyIndexCitations,
-	deriveSources,
 	mergeSearchResultMetadata,
-	normalizeCitedSources,
-	preserveInlineCitations,
+	numberInlineCitations,
 	pushNativeSearchEvent,
 	pushUniqueSearchResult,
 	pushUniqueString,
 	sanitizeSearchResults,
+	sourcesOf,
 	titleFromUrl,
 } from "./results.ts";
 import type { NativeSearchCallDetail, Raw, SearchResultDetail, StreamResult } from "./types.ts";
@@ -32,6 +31,9 @@ function extractOpenAIUrlCitation(annotation: Raw): { endIndex?: number; title: 
 	};
 }
 
+/** One text of the answer: a model may say a line before it searches, in a message of its own. */
+type Part = { text: string; readonly citations: Array<{ endIndex?: number; title: string; url: string }> };
+
 /** A search in OpenAI's Responses protocol: OpenAI, Azure, Codex, Copilot, xAI and compatible gateways. */
 export function openAISearch(model: SentModel, ask: Ask): Adapter {
 	const isXai = providerKindOf(model) === "xai";
@@ -42,27 +44,61 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 	const searchProvider: "xai" | "openai" = isXai ? "xai" : "openai";
 	const providerSourceName = searchProvider;
 	const { progress } = ask;
-	let accumulatedText = "";
-	const citations: Array<{ endIndex?: number; title: string; url: string }> = [];
 	const nativeSearchEvents: string[] = [];
 	const nativeSearchCalls: NativeSearchCallDetail[] = [];
 	const searchQueries: string[] = [];
 	const searchResults: SearchResultDetail[] = [];
 
-	// Where each text part starts in the whole text: a model may say a line before it searches, in a message of its own,
-	// and a citation's index counts from its own part's start.
-	const partStarts = new Map<string, number>();
-	const partKey = (item: unknown, content: unknown) => `${item}:${content}`;
+	// The answer's parts in their order, each with its own citations: a citation's index counts from its part's start.
+	// A part is known by its place in the output. Some services (GitHub Copilot) give each event another `item_id`, so
+	// the id only stands in for a place that isn't given.
+	const parts = new Map<string, Part>();
+	const partKey = (place: unknown, content: unknown) => `${place}:${content}`;
+	const partOf = (key: string): Part => {
+		let part = parts.get(key);
+		if (part === undefined) {
+			part = { text: "", citations: [] };
+			parts.set(key, part);
+		}
+		return part;
+	};
+	const partOfEvent = (event: Raw) => partOf(partKey(event.output_index ?? event.item_id, event.content_index));
 
-	const collectAnnotation = (annotation: Raw, part: string) => {
+	const say = (event: Raw) => {
+		if (!event.delta) return;
+		const part = partOfEvent(event);
+		if (part.text === "" && [...parts.values()].some(({ text }) => text !== "")) progress("\n\n");
+		part.text += event.delta;
+		progress(event.delta);
+	};
+
+	const collectAnnotation = (annotation: Raw, part: Part) => {
 		if (annotation?.type !== "url_citation") return;
 		const citation = extractOpenAIUrlCitation(annotation);
 		if (!citation) return;
-		const start = partStarts.get(part) ?? 0;
-		citations.push({
-			...citation,
-			endIndex: citation.endIndex === undefined ? undefined : citation.endIndex + start,
-		});
+		// xAI gives a citation's number as its title.
+		if (isGrok && /^\d+$/.test(citation.title)) citation.title = titleFromUrl(citation.url);
+		part.citations.push(citation);
+	};
+
+	/** A finished message at `place`: its citations, and its text where the stream gave none. */
+	const collectMessage = (item: Raw, place: unknown) => {
+		if (item?.type !== "message") return;
+		for (const [index, content] of (item.content || []).entries()) {
+			const text = content?.type === "refusal" ? content.refusal : content?.text;
+			if (typeof text !== "string" || text === "") continue;
+			// The same text is the same part, also where the final output counts its items otherwise than the stream.
+			const here = parts.get(partKey(place, index));
+			const part =
+				here?.text === text
+					? here
+					: ([...parts.values()].find((other) => other.text === text) ??
+						here ??
+						parts.get(partKey(item.id, index)) ??
+						partOf(partKey(place, index)));
+			if (part.text === "") part.text = text;
+			for (const annotation of content.annotations || []) collectAnnotation(annotation, part);
+		}
 	};
 
 	const collectWebSearchCall = (item: Raw) => {
@@ -117,13 +153,9 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 	};
 
 	const collectFromResponse = (response: Raw) => {
-		for (const item of response?.output || []) {
+		for (const [place, item] of (response?.output || []).entries()) {
 			collectWebSearchCall(item);
-			if (item?.type !== "message") continue;
-			for (const [index, content] of (item.content || []).entries()) {
-				if (content?.type !== "output_text") continue;
-				for (const annotation of content.annotations || []) collectAnnotation(annotation, partKey(item.id, index));
-			}
+			collectMessage(item, place);
 		}
 	};
 
@@ -159,22 +191,14 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 			return body;
 		},
 		event: (event: Raw) => {
-			if (event.type === "response.output_text.delta") {
-				const part = partKey(event.item_id, event.content_index);
-				const text = event.delta || "";
-				if (!partStarts.has(part)) {
-					if (accumulatedText) {
-						accumulatedText += "\n\n";
-						progress("\n\n");
-					}
-					partStarts.set(part, accumulatedText.length);
-				}
-				accumulatedText += text;
-				progress(text);
+			if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
+				say(event);
 			} else if (event.type === "response.output_text.annotation.added") {
-				collectAnnotation(event.annotation, partKey(event.item_id, event.content_index));
+				collectAnnotation(event.annotation, partOfEvent(event));
 			} else if (event.type === "response.output_item.added" || event.type === "response.output_item.done") {
 				collectWebSearchCall(event.item);
+				if (event.type === "response.output_item.done")
+					collectMessage(event.item, event.output_index ?? event.item?.id);
 			} else if (["response.completed", "response.done", "response.incomplete"].includes(event.type)) {
 				collectFromResponse(event.response);
 			} else if (
@@ -194,10 +218,22 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 					});
 			}
 		},
-		result: (): StreamResult => {
-			const cited = isGrok
-				? preserveInlineCitations(accumulatedText || "No answer available.", citations)
-				: applyIndexCitations(accumulatedText || "No answer available.", citations);
+		result: (said: string): StreamResult => {
+			let text = "";
+			const citations: Part["citations"] = [];
+			for (const part of parts.values()) {
+				if (part.text === "") continue;
+				if (text !== "") text += "\n\n";
+				const start = text.length;
+				text += part.text;
+				for (const { endIndex, ...citation } of part.citations)
+					citations.push({
+						...citation,
+						endIndex: endIndex === undefined ? undefined : start + Math.min(endIndex, part.text.length),
+					});
+			}
+			if (text.trim() === "") text = said;
+			const cited = isGrok ? numberInlineCitations(text, citations) : applyIndexCitations(text, citations);
 			const citationDetails = citations.map((citation) => ({
 				title: citation.title,
 				url: citation.url,
@@ -209,11 +245,10 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 			const sanitizedSearchResults = sanitizeSearchResults(searchResults);
 			const sanitizedCitations = sanitizeSearchResults(citationDetails);
 			mergeSearchResultMetadata(sanitizedSearchResults, sanitizedCitations);
-			const derivedSources = deriveSources(sanitizedSearchResults, sanitizedCitations);
 
 			return {
 				text: cited.text,
-				sources: cited.sources.length ? normalizeCitedSources(cited.sources) : derivedSources,
+				sources: cited.sources.length ? cited.sources : sourcesOf(sanitizedSearchResults),
 				providerKind: searchProvider,
 				nativeSearchUsed:
 					nativeSearchEvents.length > 0 || nativeSearchCalls.length > 0 || sanitizedSearchResults.length > 0,
