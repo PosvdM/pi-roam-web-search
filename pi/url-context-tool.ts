@@ -3,6 +3,7 @@
 //
 // The tool taken away here is given back here, while one the user or another extension switched off stays off. pi
 // restores a branch's tools from its transcript, where the two look the same, so the branch also keeps which it was.
+// The transcript has a change only once a message follows it, and an entry here is there at once: `restore` minds that.
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { URL_CONTEXT } from "../names.ts";
@@ -11,10 +12,14 @@ import { supportsUrlContext } from "../native/kinds.ts";
 /** The type of the session's entries that say whether the tool is taken away; the model never sees them. */
 const ENTRY = "pi-roam-web-search.url-context";
 
+type Entry = ReturnType<ExtensionContext["sessionManager"]["getBranch"]>[number];
+
 export class UrlContextTool {
 	private readonly pi: Pick<ExtensionAPI, "appendEntry" | "getActiveTools" | "setActiveTools">;
-	/** Whether the tool is off because it was taken away here, as the branch's latest entry says. */
+	/** Whether the tool is off because it was taken away here. */
 	private taken = false;
+	/** What the branch's latest entry says of that. */
+	private kept = false;
 
 	constructor(pi: Pick<ExtensionAPI, "appendEntry" | "getActiveTools" | "setActiveTools">) {
 		this.pi = pi;
@@ -22,27 +27,37 @@ export class UrlContextTool {
 
 	/** Reads what the branch now open says, then follows its model. */
 	restore({ model, sessionManager }: Pick<ExtensionContext, "model" | "sessionManager">): void {
-		const entry = sessionManager.getBranch().findLast((one) => one.type === "custom" && one.customType === ENTRY);
-		this.taken = entry?.type === "custom" && (entry.data as { taken?: unknown } | undefined)?.taken === true;
-		this.follow(model);
+		const branch = sessionManager.getBranch();
+		const at = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === ENTRY);
+		const last = branch[at];
+		this.kept = last?.type === "custom" && (last.data as { taken?: unknown } | undefined)?.taken === true;
+		// Given back, but closed before the transcript had it: pi restored the tool as it was, taken away.
+		const lost = at >= 0 && !this.kept && !branch.slice(at + 1).some(tellsOfTool);
+		this.taken = this.kept || lost;
+		// pi offers a tool the transcript never tells of, so there is nothing to keep, and the session stays as it is.
+		this.follow(model, branch.some(tellsOfTool));
 	}
 
-	/** Offers the tool or takes it away, as `model` needs. */
-	follow(model: ExtensionContext["model"]): void {
+	/** Offers the tool or takes it away, as `model` needs, and keeps in the session which it was unless `keep` is off. */
+	follow(model: ExtensionContext["model"], keep = true): void {
 		const active = this.pi.getActiveTools();
 		const offered = active.includes(URL_CONTEXT);
 		if (model !== undefined && supportsUrlContext(model)) {
 			if (this.taken && !offered) this.pi.setActiveTools([...active, URL_CONTEXT]);
-			this.keep(false);
+			this.taken = false;
 		} else if (offered) {
 			this.pi.setActiveTools(active.filter((name) => name !== URL_CONTEXT));
-			this.keep(true);
+			this.taken = true;
 		}
+		if (!keep || this.taken === this.kept) return;
+		this.kept = this.taken;
+		this.pi.appendEntry(ENTRY, { taken: this.taken });
 	}
+}
 
-	private keep(taken: boolean): void {
-		if (taken === this.taken) return;
-		this.taken = taken;
-		this.pi.appendEntry(ENTRY, { taken });
-	}
+/** Whether `entry` is one in which pi noted that the tool came or went. */
+function tellsOfTool(entry: Entry): boolean {
+	if (entry.type !== "message" || entry.message.role !== "system") return false;
+	const { toolsAdded = [], toolsRemoved = [] } = entry.message;
+	return [...toolsAdded, ...toolsRemoved].some(({ name }) => name === URL_CONTEXT);
 }

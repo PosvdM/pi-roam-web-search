@@ -9,7 +9,6 @@ import {
 	type AgentSession,
 	createAgentSession,
 	DefaultResourceLoader,
-	type ExtensionAPI,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
@@ -53,48 +52,47 @@ export async function piSession(
 		modelsPath: null,
 		modelsStorePath: join(dir, "models-store.json"),
 	});
-	const provide = (pi: ExtensionAPI) =>
-		pi.registerProvider("fake", {
-			name: "Fake",
-			baseUrl: fake.url,
-			apiKey: KEY,
-			api: "anthropic-messages",
-			models: Object.entries(MODELS).map(([id, { path, ...model }]) => ({
-				reasoning: false,
-				...model,
-				id,
-				name: id,
-				baseUrl: `${fake.url}${path}`,
-				input: ["text"],
-				cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: 100_000,
-				maxTokens: 9000,
-			})),
-		});
+	// Before the session, as pi does: it opens a kept session on the model the session names.
+	modelRuntime.registerProvider("fake", {
+		name: "Fake",
+		baseUrl: fake.url,
+		apiKey: KEY,
+		api: "anthropic-messages",
+		models: Object.entries(MODELS).map(([id, { path, ...model }]) => ({
+			reasoning: false,
+			...model,
+			id,
+			name: id,
+			baseUrl: `${fake.url}${path}`,
+			input: ["text"],
+			cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 100_000,
+			maxTokens: 9000,
+		})),
+	});
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: dir,
 		agentDir: dir,
 		settingsManager,
 		additionalExtensionPaths: [fileURLToPath(new URL("../../pi/index.ts", import.meta.url))],
-		extensionFactories: [provide],
 	});
 	await resourceLoader.reload();
+	const model = (name: Name): Model<Api> => {
+		const found = modelRuntime.getModel("fake", name);
+		if (found === undefined) throw new Error(`no model ${name}`);
+		return found;
+	};
 	const { session, extensionsResult } = await createAgentSession({
 		cwd: dir,
 		agentDir: dir,
 		modelRuntime,
+		...(first === undefined ? {} : { model: model(first) }),
 		resourceLoader,
 		settingsManager,
 		sessionManager: kept,
 	});
 	const errors = extensionsResult.errors.map(({ error }) => error);
 	await session.bindExtensions({ onError: ({ error }) => void errors.push(error) });
-	const model = (name: Name): Model<Api> => {
-		const found = session.modelRuntime.getModel("fake", name);
-		if (found === undefined) throw new Error(`no model ${name}`);
-		return found;
-	};
-	if (first !== undefined) await session.setModel(model(first));
 	return {
 		session,
 		errors,

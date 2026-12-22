@@ -214,6 +214,40 @@ describe("url_context", () => {
 		assert.equal(offered(), true);
 	});
 
+	it("comes back when the session was closed before a message followed the switch to Gemini", async () => {
+		fake.answer = says;
+		await open("gemini");
+		await pi.prompt("one");
+		await pi.session.setModel(pi.model("claude"));
+		await pi.prompt("two");
+		await pi.session.setModel(pi.model("gemini"));
+		await reopen();
+		assert.equal(pi.session.model?.id, "gemini");
+		assert.equal(offered(), true);
+		const entries = pi.session.sessionManager.getEntries().length;
+		await reopen();
+		assert.equal(offered(), true);
+		assert.equal(pi.session.sessionManager.getEntries().length, entries);
+		await pi.prompt("three");
+		switchOff();
+		await pi.prompt("four");
+		await reopen();
+		assert.equal(offered(), false);
+	});
+
+	it("leaves a session that never had the tool as it is", async () => {
+		fake.answer = says;
+		await open("claude");
+		await pi.prompt("one");
+		const entries = pi.session.sessionManager.getEntries();
+		assert.ok(entries.every(({ type }) => type !== "custom"));
+		await reopen();
+		assert.equal(pi.session.sessionManager.getEntries().length, entries.length);
+		assert.equal(offered(), false);
+		await pi.session.setModel(pi.model("gemini"));
+		assert.equal(offered(), true);
+	});
+
 	it("follows the model when the user goes to another place in the tree", async () => {
 		fake.answer = says;
 		await open("claude");
