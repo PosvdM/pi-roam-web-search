@@ -32,19 +32,28 @@ pi-web-search 支持、本插件不支持的供应商：
 
 ## 安装
 
-需要 Pi Roam 1.10 或更高版本。插件没有运行时依赖，把文件放进插件目录即可，不需要运行 `npm install`。在 PowerShell 里进入本仓库，运行：
+需要 Pi Roam 1.10 或更高版本。
+
+在 macOS 和 Linux 上：
+
+```sh
+pi-roam plugin install npm:roam-web-search
+```
+
+Windows 版 Pi Roam 没有附带 npm，不能安装 `npm:` 来源，要手动把包解压到插件目录。在 PowerShell 里运行：
 
 ```powershell
+$version = (Invoke-RestMethod https://registry.npmjs.org/roam-web-search/latest).version
 $folder = "$HOME\.config\pi\plugins\roam-web-search"
-$archive = "$env:TEMP\roam-web-search.tar"
-git archive --output $archive HEAD
+$archive = "$env:TEMP\roam-web-search.tgz"
+Invoke-WebRequest "https://registry.npmjs.org/roam-web-search/-/roam-web-search-$version.tgz" -OutFile $archive
 if (Test-Path $folder) { Remove-Item $folder -Recurse }
 New-Item -ItemType Directory $folder | Out-Null
-tar -xf $archive -C $folder
+& "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $folder --strip-components=1
 pi-roam apply
 ```
 
-更新时重新运行这段命令。Roam 没有运行时跳过最后一行，下次启动时会加载插件。
+命令里写系统自带 `tar.exe` 的全路径，是因为 Git 附带的 `tar` 会把 `C:` 当成远程主机，解压失败。插件没有运行时依赖，不需要在解压出的文件夹里运行 `npm install`。更新时重新运行这段命令。Roam 没有运行时，跳过最后一行，下次启动时会加载插件。
 
 安装后，所有会话默认都有这两个工具。如需停用，在“全局”或某个工作区的设置里展开“Agent 工具”，打开“Provider web search”（类型显示为“供应商搜索”），关闭“联网搜索”或“读取网址”。
 
