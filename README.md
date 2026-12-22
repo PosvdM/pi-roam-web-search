@@ -15,11 +15,15 @@
 
 按模型使用的协议判断，与模型提供商的种类无关：内置提供商、兼容端点和其他扩展、插件提供的模型提供商（如 pi-endpoints）都可以使用。
 
+如需查看模型的协议，在模型提供商的设置里点开模型，看“API”一项。没有这一项时，可以直接让 Agent 搜索一次，模型不支持搜索时，工具返回的错误会写明它的协议。
+
+验证情况中的 Magpie 是一个模型网关，用同一个地址提供多家供应商的模型。
+
 | 协议 | `web_search` | `url_context` | 验证情况 |
 | --- | --- | --- | --- |
-| `anthropic-messages` | 支持 | 不支持 | 已通过 Magpie 实际搜索 |
+| `anthropic-messages`（Anthropic 和兼容网关） | 支持 | 不支持 | 已通过 Magpie 实际搜索 |
 | `openai-responses`（OpenAI、xAI、GitHub Copilot、OpenCode 和兼容网关） | 支持 | 不支持 | 已通过 Magpie 实际搜索 GPT，其余未实测 |
-| `google-generative-ai` | 支持 | 支持 | 已通过 Magpie 实际搜索 |
+| `google-generative-ai`（Google Gemini 和兼容网关） | 支持 | 支持 | 已通过 Magpie 实际搜索 |
 | `azure-openai-responses`、`openai-codex-responses` | 支持 | 不支持 | 未实测 |
 | `openai-completions`、`mistral-conversations` 等其他协议 | 不支持 | 不支持 | |
 
@@ -60,12 +64,19 @@ Invoke-WebRequest "https://registry.npmjs.org/pi-roam-web-search/-/pi-roam-web-s
 if (Test-Path $folder) { Remove-Item $folder -Recurse }
 New-Item -ItemType Directory $folder | Out-Null
 & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $folder --strip-components=1
+```
+
+如果 Roam 正在运行，再执行下面的命令加载插件。如果 Roam 尚未启动，跳过这一步，下次启动时会自动加载。
+
+```powershell
 pi-roam apply
 ```
 
-命令里写系统自带 `tar.exe` 的全路径，是因为 Git 附带的 `tar` 会把 `C:` 当成远程主机，解压失败。插件没有运行时依赖，不需要在解压出的文件夹里运行 `npm install`。更新时重新运行这段命令。Roam 没有运行时，跳过最后一行，下次启动时会加载插件。
+命令里写系统自带 `tar.exe` 的全路径，是因为 Git 附带的 `tar` 会把 `C:` 当成远程主机，解压失败。不需要在解压出的文件夹里运行 `npm install`。更新时重新执行以上步骤。
 
-安装后，所有会话默认都有这两个工具。如需停用，在“全局”或某个工作区的设置里展开“Agent 工具”，打开“Provider web search”（类型显示为“供应商搜索”），关闭“联网搜索”或“读取网址”。
+安装后，所有会话默认都有 `web_search`，主对话使用 Gemini 时还有 `url_context`。如需确认安装成功，选择一个支持搜索的模型，让 Agent 搜索一条今天的新闻，能看到它调用 `web_search` 并返回结果即可。
+
+如需停用，在“全局”或某个工作区的设置里展开“Agent 工具”，打开“Provider web search”（类型显示为“供应商搜索”），关闭“联网搜索”或“读取网址”。
 
 ## 使用中的限制
 
