@@ -9,8 +9,10 @@ export interface Ask {
 	readonly tool: "web_search" | "url_context";
 	readonly query: string;
 	readonly urls: readonly string[];
-	/** The calling conversation's thinking level, clamped to those `model` has. */
-	readonly thinkingLevelOn: (model: Model<Api>) => ModelThinkingLevel;
+	/** The calling conversation's thinking level. */
+	readonly thinkingLevel: ModelThinkingLevel;
+	/** pi-ai's own, from the host: `level`, or the nearest `model` has. */
+	readonly clampThinkingLevel: (model: Model<Api>, level: ModelThinkingLevel) => ModelThinkingLevel;
 	readonly signal: AbortSignal;
 	/** Running output, for people watching the call. */
 	readonly progress: (text: string) => void;

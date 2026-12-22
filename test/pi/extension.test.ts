@@ -9,6 +9,8 @@ import {
 	claudeSearch,
 	type FakeProvider,
 	fakeProvider,
+	geminiSearch,
+	geminiUrls,
 	reply,
 	type Seen,
 	stream,
@@ -40,6 +42,9 @@ const calling = (name: string, input: object, search: FakeProvider["answer"]) =>
 		called = true;
 	};
 };
+
+/** A theme without colors. */
+const plain = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never;
 
 describe("web_search", () => {
 	it("searches with the current model and gives the model the answer with its sources", async () => {
@@ -88,6 +93,31 @@ describe("web_search", () => {
 		assert.match(found!.text, /line 1999\n\n\[Cut to the first 2000 of 3000 lines\.\]$/);
 	});
 
+	it("keeps the start of an answer whose first line is over the bound", async () => {
+		await open("claude");
+		calling("web_search", { query: "q" }, (_seen, response) =>
+			stream(response, claudeSays(`${"字".repeat(20_000)}\nrest`)),
+		);
+		const [found] = await pi.prompt("go");
+		assert.match(found!.text, /^字{17066}\n\n\[Cut to the first 50 KB\.\]$/);
+	});
+
+	it("shows people no control characters", async () => {
+		await open("claude");
+		const tool = pi.session.getToolDefinition("web_search")!;
+		const text = "a\x1b[2Jb\rc\x07d\ne";
+		const shown = tool.renderResult!(
+			{ content: [{ type: "text", text }], details: undefined },
+			{ expanded: true, isPartial: false },
+			plain,
+			{ isError: false } as never,
+		).render(80);
+		assert.deepEqual(
+			shown.map((line) => line.trimEnd()),
+			["abcd", "e"],
+		);
+	});
+
 	it("stops the search when the turn is stopped", async () => {
 		await open("claude");
 		let closed: Promise<void> | undefined;
@@ -117,6 +147,21 @@ describe("web_search", () => {
 describe("url_context", () => {
 	const offered = () => pi.session.getActiveToolNames().includes("url_context");
 
+	it("reads addresses with Gemini, and says folded how many", async () => {
+		await open("gemini");
+		fake.answer = (_seen, response) => stream(response, geminiUrls);
+		const tool = pi.session.getToolDefinition("url_context")!;
+		const context = pi.session.extensionRunner.createContext();
+		const urls = ["https://nodejs.org/", "https://gone.example/"];
+		const found = await tool.execute("1", { query: "q", urls }, undefined, undefined, context as never);
+		assert.deepEqual(fake.seen[0]!.body.tools, [{ urlContext: {} }]);
+		assert.match(JSON.stringify(found.content), /It lists releases\..*https:\/\/gone\.example\//);
+		const folded = tool.renderResult!(found, { expanded: false, isPartial: false }, plain, {
+			isError: false,
+		} as never).render(80);
+		assert.equal(folded.join("").trimEnd(), "1 of 2 URLs read");
+	});
+
 	it("is offered on Gemini alone, through a switch and a reload", async () => {
 		await open("claude");
 		assert.equal(offered(), false);
@@ -131,11 +176,61 @@ describe("url_context", () => {
 		assert.ok(pi.session.getActiveToolNames().includes("web_search"));
 	});
 
-	it("stays off once switched off on Gemini", async () => {
-		await open("gemini");
+	const switchOff = () =>
 		pi.session.setActiveToolsByName(pi.session.getActiveToolNames().filter((name) => name !== "url_context"));
+	/** Closes the session and opens it again from what it kept. */
+	const reopen = async () => {
+		const kept = pi.session.sessionManager;
+		await pi.close();
+		pi = await piSession(fake, undefined, kept);
+	};
+	const says = (seen: Seen, response: Parameters<FakeProvider["answer"]>[1]) =>
+		stream(response, /generateContent/i.test(seen.path) ? geminiSearch : claudeSays("ok"));
+
+	it("stays off once switched off on Gemini, also in the session opened again", async () => {
+		fake.answer = says;
+		await open("gemini");
+		await pi.prompt("one");
+		switchOff();
 		await pi.session.setModel(pi.model("claude"));
+		await pi.prompt("two");
 		await pi.session.setModel(pi.model("gemini"));
 		assert.equal(offered(), false);
+		await pi.session.setModel(pi.model("claude"));
+		await reopen();
+		await pi.session.setModel(pi.model("gemini"));
+		assert.equal(offered(), false);
+	});
+
+	it("comes back on Gemini in a session opened again on another model", async () => {
+		fake.answer = says;
+		await open("gemini");
+		await pi.prompt("one");
+		await pi.session.setModel(pi.model("claude"));
+		await pi.prompt("two");
+		await reopen();
+		assert.equal(offered(), false);
+		await pi.session.setModel(pi.model("gemini"));
+		assert.equal(offered(), true);
+	});
+
+	it("follows the model when the user goes to another place in the tree", async () => {
+		fake.answer = says;
+		await open("claude");
+		await pi.prompt("one");
+		await pi.session.setModel(pi.model("gemini"));
+		await pi.prompt("two");
+		await pi.session.setModel(pi.model("claude"));
+		await pi.prompt("three");
+		const onClaude = pi.session.sessionManager.getLeafId()!;
+		await pi.session.setModel(pi.model("gemini"));
+		await pi.prompt("four");
+		assert.equal(offered(), true);
+		await pi.session.navigateTree(onClaude);
+		assert.equal(offered(), pi.session.model?.id === "gemini");
+		await pi.session.setModel(pi.model("claude"));
+		assert.equal(offered(), false);
+		await pi.session.setModel(pi.model("gemini"));
+		assert.equal(offered(), true);
 	});
 });

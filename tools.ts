@@ -67,7 +67,8 @@ async function run(
 			{ models: api.models, model, provider, session },
 			{
 				...asked,
-				thinkingLevelOn: (sent) => clampThinkingLevel(sent, thinkingLevel),
+				thinkingLevel,
+				clampThinkingLevel,
 				signal: context.abortSignal ?? new AbortController().signal,
 				progress: (text) => api.output(text),
 			},

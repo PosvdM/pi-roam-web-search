@@ -175,10 +175,10 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 				stream: true,
 				store: false,
 			};
-			// Off leaves the choice to the provider: some models reject `reasoning.effort: "none"`. xAI doesn't share
-			// OpenAI's effort semantics.
-			if (!isXai && model.reasoning) {
-				const level = ask.thinkingLevelOn(model);
+			// Off or none leaves the choice to the provider: some models reject `reasoning.effort: "none"`, and off isn't
+			// clamped, as a model without it would get its lowest level. xAI doesn't share OpenAI's effort semantics.
+			if (!isXai && model.reasoning && ask.thinkingLevel !== "off") {
+				const level = ask.clampThinkingLevel(model, ask.thinkingLevel);
 				if (level !== "off") body.reasoning = { effort: model.thinkingLevelMap?.[level] ?? level };
 			}
 			if (isCodex) {

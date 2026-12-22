@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path: string) => JSON.parse(readFileSync(join(root, path), "utf8"));
 const manifest = read("package.json");
 
-/** The packages `entries` load when they run, over the package's own files. */
+/** The packages `entries` load when they run, over the package's own files; Node's own modules aside. */
 function loads(entries: readonly string[]): string[] {
 	const seen = new Set<string>();
 	const packages = new Set<string>();
@@ -21,7 +21,7 @@ function loads(entries: readonly string[]): string[] {
 		for (const [, clause, from] of source.matchAll(/^(?:import|export)\s+([^"';]*?from\s+)?"([^"]+)"/gm)) {
 			if (clause?.startsWith("type ")) continue;
 			if (from!.startsWith(".")) visit(resolve(dirname(file), from!));
-			else packages.add(from!);
+			else if (!from!.startsWith("node:")) packages.add(from!);
 		}
 	};
 	for (const entry of entries) visit(join(root, entry));

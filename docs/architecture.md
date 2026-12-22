@@ -17,7 +17,7 @@
 | `request.ts` | 共用：发送一次搜索 |
 | `native/` | 共用：各协议的请求体、来源解析和结果格式，大部分移植自 pi-web-search |
 
-共用的文件运行时不能导入任何一方的包，只能 `import type`：在 pi 里没有安装 Roam，手动装进 Roam 的插件也没有 `node_modules`。需要宿主的函数时由入口传入，例如 `Ask.thinkingLevelOn` 里的 `clampThinkingLevel`。`test/pi/package.test.ts` 检查两个入口实际加载的包。
+共用的文件运行时不能导入任何一方的包，只能 `import type`：在 pi 里没有安装 Roam，手动装进 Roam 的插件也没有 `node_modules`。需要宿主的函数时由入口传入，例如 `Ask.clampThinkingLevel`。`test/pi/package.test.ts` 检查两个入口实际加载的包。
 
 ## 请求
 
@@ -34,9 +34,9 @@
 - 所有响应原样交还给模型提供商的请求代码，由它决定是否跟随跳转、遇到 401 时是否重新登录再试。只有整次调用最终失败时，才使用最后一次 HTTP 错误的正文。请求代码报告的是另一个原因（如重新登录失败）时，先显示该原因，再附上 HTTP 错误。
 - 调用的取消信号总是合并到请求里，因为请求代码可能换用自己的信号。
 - 使用 `stream()`，不使用 `streamSimple()`。后者会让 Roam 把搜索当成对话请求来保持提示缓存。pi 的虚拟模型只能用 `streamSimple()` 请求，因此不支持。
-- 供应商的身份以 `onPayload` 收到的模型为准，那里的 `provider` 是 pi-ai 的供应商 id；其他地方的 `provider` 是模型提供商在 Roam 里的编号。
+- 供应商的身份以 `onPayload` 收到的模型为准，那里的 `provider` 是 pi-ai 的供应商 id；其他地方的 `provider` 是模型提供商在宿主里的编号。
 
-会话的思考档位只用于 OpenAI 的请求，按模型的 `thinkingLevelMap` 转换。关闭思考时不发送 `reasoning`，因为部分模型拒绝 `none`。
+会话的思考档位只用于 OpenAI 的请求，按模型的 `thinkingLevelMap` 转换。关闭思考时不发送 `reasoning`，因为部分模型拒绝 `none`。判断要在换算档位之前，否则不能关闭思考的模型会被换算成最低档。
 
 ### 等待时间
 
@@ -63,7 +63,9 @@ Roam 的两个工具都不设 `replay: "safe"`。搜索是付费请求，重启�
 
 ### pi
 
-pi 的每个会话有自己的工具列表和模型，子代理也是单独的会话，因此只看会话当前的模型。`UrlContextTool` 在会话开始、切换分支和切换模型时用 `setActiveTools()` 增减这个工具。它只恢复由自己移除的工具，用户或其他扩展停用的不恢复。执行 `/reload` 时，pi 会重新启用扩展注册的工具，新的 `UrlContextTool` 在随后的 `session_start` 里再次判断，因此不需要保存状态。
+pi 的每个会话有自己的工具列表和模型，子代理也是单独的会话，因此只看会话当前的模型。`UrlContextTool` 在会话开始、切换分支和切换模型时用 `setActiveTools()` 增减这个工具。它只恢复由自己移除的工具，用户或其他扩展停用的不恢复。
+
+重新打开会话或切换分支时，pi 按会话记录恢复工具列表，记录里看不出工具是由谁移除的。因此移除和恢复时用 `appendEntry()` 在会话里记一条 `pi-roam-web-search.url-context`，之后按当前分支上最后一条判断。这种记录不发给模型。执行 `/reload` 时，pi 会重新启用扩展注册的工具，再由 `session_start` 判断。
 
 ### Roam
 
@@ -105,7 +107,7 @@ Roam 自带的模型提供商会清理错误信息里的密钥，其他插件的
 - `test/tools.test.ts`、`test/answers.test.ts`、`test/requests.test.ts`：经 `test/call.ts` 用 pi-ai 真实的请求代码访问本机的假服务，分别覆盖请求体和不支持的模型、回答和引用、脱敏和等待时间等请求过程。
 - `test/url-context-offer.test.ts`：模拟 Roam 的调用顺序，检查 `url_context` 的判断和就绪时机。
 - `test/session.test.ts`：启动真实的 Roam 服务和会话进程，把插件复制进插件目录，验证登录、切换模型、开关和搜索途中的重启。
-- `test/pi/extension.test.ts`：启动真实的 pi 会话，按 pi 的方式加载扩展，由本机的假模型调用工具，验证搜索、错误、截断、中止和 `url_context` 的增减。
+- `test/pi/extension.test.ts`：启动真实的 pi 会话，按 pi 的方式加载扩展，由本机的假模型调用工具，验证搜索、错误、截断、中止，以及 `url_context` 在切换模型、重新打开会话和切换分支时的增减。
 - `test/pi/package.test.ts`：检查版本号一致、两个入口只加载各自宿主提供的包。
 - `test/links.mjs`：在 Windows 上让 `pi-roam plugin check` 使用目录联接。普通账户没有创建符号链接的权限，直接运行会报 `EPERM`。
 

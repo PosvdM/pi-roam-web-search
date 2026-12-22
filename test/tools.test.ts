@@ -110,6 +110,13 @@ describe("openai-responses", () => {
 		);
 	});
 
+	it("sends no thinking level when thinking is off, even to a model that has no off", async () => {
+		fake.answer = (_seen, response) => stream(response, gptSearch);
+		const model = { reasoning: true, thinkingLevelMap: { off: null } } as Partial<Model<Api>>;
+		await call("web_search", { query: "q" }, { ...at, model, thinking: "off" });
+		assert.equal(fake.seen[0]!.body.reasoning, undefined);
+	});
+
 	it("speaks to Grok behind a gateway in Grok's shape, unless compat says otherwise", async () => {
 		fake.answer = (_seen, response) => stream(response, gptSearch);
 		const found = await call("web_search", { query: "q" }, { ...at, model: { id: "grok-4.6" } });

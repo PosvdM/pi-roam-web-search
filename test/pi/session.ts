@@ -40,7 +40,12 @@ export type PiSession = {
 	close(): Promise<void>;
 };
 
-export async function piSession(fake: FakeProvider, first: Name): Promise<PiSession> {
+/** A new session on model `first`, or the one `kept` holds, opened again. */
+export async function piSession(
+	fake: FakeProvider,
+	first?: Name,
+	kept: SessionManager = SessionManager.inMemory(),
+): Promise<PiSession> {
 	const dir = await mkdtemp(join(tmpdir(), "pi-web-search-"));
 	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
 	const modelRuntime = await ModelRuntime.create({
@@ -80,7 +85,7 @@ export async function piSession(fake: FakeProvider, first: Name): Promise<PiSess
 		modelRuntime,
 		resourceLoader,
 		settingsManager,
-		sessionManager: SessionManager.inMemory(dir),
+		sessionManager: kept,
 	});
 	const errors = extensionsResult.errors.map(({ error }) => error);
 	await session.bindExtensions({ onError: ({ error }) => void errors.push(error) });
@@ -89,7 +94,7 @@ export async function piSession(fake: FakeProvider, first: Name): Promise<PiSess
 		if (found === undefined) throw new Error(`no model ${name}`);
 		return found;
 	};
-	await session.setModel(model(first));
+	if (first !== undefined) await session.setModel(model(first));
 	return {
 		session,
 		errors,

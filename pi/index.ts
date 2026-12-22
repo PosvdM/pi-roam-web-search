@@ -2,6 +2,7 @@
 // model provider's own code, so everything but the tools' form is shared with the plugin (`answer.ts`). Nothing here,
 // or in what this loads, may import Pi Roam's code: pi is installed without it.
 
+import { stripVTControlCharacters } from "node:util";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type {
 	AgentToolResult,
@@ -10,7 +11,7 @@ import type {
 	ExtensionContext,
 	Theme,
 } from "@earendil-works/pi-coding-agent";
-import { truncateHead } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_MAX_BYTES, truncateHead } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type Answer, answer, firstLine, noModel } from "../answer.ts";
@@ -32,7 +33,6 @@ export default function webSearch(pi: ExtensionAPI): void {
 	): Promise<Result> => {
 		const { model, modelRegistry } = ctx;
 		if (model === undefined) return given(noModel());
-		const thinkingLevel = pi.getThinkingLevel();
 		const running = new Running(onUpdate);
 		running.add(firstLine(asked));
 		try {
@@ -46,7 +46,8 @@ export default function webSearch(pi: ExtensionAPI): void {
 					},
 					{
 						...asked,
-						thinkingLevelOn: (sent) => clampThinkingLevel(sent, thinkingLevel),
+						thinkingLevel: pi.getThinkingLevel(),
+						clampThinkingLevel,
 						signal: signal ?? new AbortController().signal,
 						progress: (text) => running.add(text),
 					},
@@ -91,8 +92,8 @@ export default function webSearch(pi: ExtensionAPI): void {
 	});
 
 	const urlContext = new UrlContextTool(pi);
-	pi.on("session_start", (_event, ctx) => urlContext.follow(ctx.model));
-	pi.on("session_tree", (_event, ctx) => urlContext.follow(ctx.model));
+	pi.on("session_start", (_event, ctx) => urlContext.restore(ctx));
+	pi.on("session_tree", (_event, ctx) => urlContext.restore(ctx));
 	pi.on("model_select", (event) => urlContext.follow(event.model));
 }
 
@@ -129,25 +130,50 @@ class Running {
 
 /** The answer in pi's form, within the bound of pi's own tools: 50 KB and 2000 lines, the start kept. */
 function given({ text, ...rest }: Answer): Result & { isError?: boolean } {
+	return { ...rest, content: [{ type: "text", text: bounded(text) }] };
+}
+
+function bounded(text: string): string {
 	const cut = truncateHead(text);
-	const shown = cut.truncated
-		? `${cut.content}\n\n[Cut to the first ${cut.outputLines} of ${cut.totalLines} lines.]`
-		: text;
-	return { ...rest, content: [{ type: "text", text: shown }] };
+	if (!cut.truncated) return text;
+	// `truncateHead` keeps whole lines, so nothing of a first line over the bound. A character cut in two is left out.
+	if (cut.firstLineExceedsLimit) {
+		const start = Buffer.from(text)
+			.subarray(0, DEFAULT_MAX_BYTES)
+			.toString()
+			.replace(/\uFFFD$/, "");
+		return `${start}\n\n[Cut to the first ${DEFAULT_MAX_BYTES / 1024} KB.]`;
+	}
+	return `${cut.content}\n\n[Cut to the first ${cut.outputLines} of ${cut.totalLines} lines.]`;
+}
+
+/** `text` without what a terminal would act on: it comes from the model and from web pages. */
+function printable(text: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: these are what is taken out.
+	return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+/** How many sources an answer cites; for one that cites none, how many addresses were read and not. */
+function foundLine(details: unknown): string {
+	const { sources = [], retrieved = [], failed = [] } = (details ?? {}) as Record<string, unknown[] | undefined>;
+	if (sources.length === 0 && retrieved.length + failed.length > 0)
+		return `${retrieved.length} of ${retrieved.length + failed.length} URLs read`;
+	return `${sources.length} source${sources.length === 1 ? "" : "s"}`;
 }
 
 function callLine(name: string, { query, urls }: { query?: string; urls?: string[] }, theme: Theme): Text {
 	const count = urls?.length ?? 0;
 	const more = count > 0 ? theme.fg("muted", ` + ${count} URL${count === 1 ? "" : "s"}`) : "";
-	return new Text(`${theme.fg("toolTitle", theme.bold(name))} ${theme.fg("accent", query || "…")}${more}`, 0, 0);
+	return new Text(
+		`${theme.fg("toolTitle", theme.bold(name))} ${theme.fg("accent", printable(query || "…"))}${more}`,
+		0,
+		0,
+	);
 }
 
-/** An answer folded is one line, how many sources it has; an error is always whole. */
+/** An answer folded is one line, what it rests on; an error is always whole. */
 function resultText({ content, details }: Result, whole: boolean, isError: boolean, theme: Theme): Text {
-	if (!whole && !isError) {
-		const count = (details as { sources?: unknown[] } | undefined)?.sources?.length ?? 0;
-		return new Text(theme.fg("muted", `${count} source${count === 1 ? "" : "s"}`), 0, 0);
-	}
+	if (!whole && !isError) return new Text(theme.fg("muted", foundLine(details)), 0, 0);
 	const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-	return new Text(theme.fg(isError ? "error" : "toolOutput", text), 0, 0);
+	return new Text(theme.fg(isError ? "error" : "toolOutput", printable(text)), 0, 0);
 }
