@@ -31,11 +31,18 @@ export class UrlContextTool {
 		const at = branch.findLastIndex((entry) => entry.type === "custom" && entry.customType === ENTRY);
 		const last = branch[at];
 		this.kept = last?.type === "custom" && (last.data as { taken?: unknown } | undefined)?.taken === true;
-		// Given back, but closed before the transcript had it: pi restored the tool as it was, taken away.
-		const lost = at >= 0 && !this.kept && !branch.slice(at + 1).some(tellsOfTool);
+		// Given back, but closed before the transcript could have it: pi restored the tool as it was, taken away. A
+		// message of the user's gives pi the chance, and none is told where the user switched the tool off again.
+		const lost =
+			at >= 0 &&
+			!this.kept &&
+			!branch
+				.slice(at + 1)
+				.some((entry) => tellsOfTool(entry) || (entry.type === "message" && entry.message.role === "user"));
 		this.taken = this.kept || lost;
-		// pi offers a tool the transcript never tells of, so there is nothing to keep, and the session stays as it is.
-		this.follow(model, branch.some(tellsOfTool));
+		// pi offers a tool the transcript never tells of, so there is nothing to keep, and the session stays as it is;
+		// unless an entry is there, which has to stay right.
+		this.follow(model, at >= 0 || branch.some(tellsOfTool));
 	}
 
 	/** Offers the tool or takes it away, as `model` needs, and keeps in the session which it was unless `keep` is off. */

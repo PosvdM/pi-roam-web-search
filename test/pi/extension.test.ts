@@ -179,10 +179,10 @@ describe("url_context", () => {
 	const switchOff = () =>
 		pi.session.setActiveToolsByName(pi.session.getActiveToolNames().filter((name) => name !== "url_context"));
 	/** Closes the session and opens it again from what it kept. */
-	const reopen = async () => {
+	const reopen = async (on?: Name) => {
 		const kept = pi.session.sessionManager;
 		await pi.close();
-		pi = await piSession(fake, undefined, kept);
+		pi = await piSession(fake, on, kept);
 	};
 	const says = (seen: Seen, response: Parameters<FakeProvider["answer"]>[1]) =>
 		stream(response, /generateContent/i.test(seen.path) ? geminiSearch : claudeSays("ok"));
@@ -231,6 +231,33 @@ describe("url_context", () => {
 		await pi.prompt("three");
 		switchOff();
 		await pi.prompt("four");
+		await reopen();
+		assert.equal(offered(), false);
+	});
+
+	it("stays off when switched off right after the switch to Gemini", async () => {
+		fake.answer = says;
+		await open("gemini");
+		await pi.prompt("one");
+		await pi.session.setModel(pi.model("claude"));
+		await pi.prompt("two");
+		await pi.session.setModel(pi.model("gemini"));
+		switchOff();
+		await pi.prompt("three");
+		await reopen();
+		assert.equal(offered(), false);
+	});
+
+	it("stays off when switched off in a session whose first message was on another model", async () => {
+		fake.answer = says;
+		await open("gemini");
+		await pi.session.setModel(pi.model("claude"));
+		await pi.prompt("one");
+		await reopen("gemini");
+		assert.equal(offered(), true);
+		await pi.prompt("two");
+		switchOff();
+		await pi.prompt("three");
 		await reopen();
 		assert.equal(offered(), false);
 	});
