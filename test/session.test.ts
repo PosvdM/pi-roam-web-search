@@ -172,29 +172,38 @@ it("searches with the conversation's model and login, and offers url_context onl
 	assert.deepEqual(t.errors, []);
 });
 
-/** Turns `web_search` on or off for the whole Pi. */
-async function switchSearch(on: boolean): Promise<void> {
+/** Turns `tool` on or off for the whole Pi. */
+async function switchTool(tool: "web_search" | "url_context", on: boolean): Promise<void> {
 	const by = await owner(t, context);
 	await (await t.client(by, context)).root(async (ctx) => {
 		const pi = await asServer(async (server) => (await server.get(Things, {})).pi({}, server));
 		const things = await ctx.get(ThingsList, { workspace: pi, kind: WebToolsKind.name, from: "" });
 		const { rows } = await until(things.list, (list) => list.rows.length > 0, within("the seeded thing", ctx));
 		const seeded = await ctx.get(WebToolsKind.contract, { workspace: pi, thing: idOf(WebToolsKind, rows[0]!)! });
-		await withTicks(seeded, "edit")!.switchTool({ tool: "web_search", on }, ctx);
+		await withTicks(seeded, "edit")!.switchTool({ tool, on }, ctx);
 	}, context);
 }
 
 it("gives no tool a place switched off", async () => {
-	await switchSearch(false);
+	await switchTool("web_search", false);
 	fake.seen.length = 0;
 	const gemini = {
 		provider: await providerNamed("gemini"),
 		model: ids.model("gemini-test"),
 		thinking: "off",
 	} as const;
-	await converse(await sessionOn(gemini));
-	const offered = toolNames(fake.seen[0]!);
-	assert.ok(!offered.includes("web_search") && offered.includes("url_context"));
+	const session = await sessionOn(gemini);
+	/** The tools offered in `session`'s next request. */
+	const offeredNow = async () => {
+		fake.seen.length = 0;
+		await converse(session);
+		return toolNames(fake.seen[0]!).filter((name) => /^(web_search|url_context)$/.test(name));
+	};
+	assert.deepEqual(await offeredNow(), ["url_context"]);
+	await switchTool("url_context", false);
+	assert.deepEqual(await offeredNow(), []);
+	await switchTool("url_context", true);
+	assert.deepEqual(await offeredNow(), ["url_context"]);
 });
 
 it("doesn't search again after a restart: the agent hears that the search was interrupted", async () => {
@@ -203,7 +212,7 @@ it("doesn't search again after a restart: the agent hears that the search was in
 		model: ids.model("claude-test"),
 		thinking: "off",
 	} as const;
-	await switchSearch(true);
+	await switchTool("web_search", true);
 	const usual = fake.answer;
 	const searches = () => fake.seen.filter(({ body }) => body.tools?.[0]?.type === "web_search_20260209").length;
 	const isSearch = ({ body }: Seen) => body.tools?.[0]?.type === "web_search_20260209";

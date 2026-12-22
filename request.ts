@@ -83,30 +83,22 @@ export async function searchWith(models: Models, model: Model<Api>, ask: Ask, se
 			throw error;
 		}
 	};
-	// Why the latest request failed, for a call that ends with it; forgotten when the request code sends another.
-	let refused: (() => Promise<string | undefined>) | undefined;
+	// The latest request's refusal, for a call that ends with it; forgotten when the request code sends another.
+	let refused: Refusal | undefined;
 	// Ends what is left of the responses once the call is over.
 	const over = new AbortController();
 	const watched = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
 		const request = input instanceof Request ? input : undefined;
 		secrets.learn(request?.url ?? String(input), new Headers(init?.headers ?? request?.headers));
 		refused = undefined;
-		const signal = AbortSignal.any([over.signal, init?.signal ?? request?.signal ?? ask.signal]);
-		let response: Response;
-		try {
-			response = await fetch(input, patient({ ...init, signal }));
-		} catch (error) {
-			refused = async () => textOf(error);
-			throw error;
-		}
+		// The call's own signal always counts: request code with a signal of its own may not have passed it on.
+		const signals = [over.signal, ask.signal, init?.signal, request?.signal];
+		const signal = AbortSignal.any(signals.filter((one) => one !== undefined && one !== null));
+		const response = await fetch(input, patient({ ...init, signal }));
 		if (response.status >= 400) {
-			const { status, statusText } = response;
 			const body = response.clone().text();
 			body.catch(() => {});
-			refused = async () => {
-				const text = await within(body, REFUSAL_MS, ask.signal);
-				return text === undefined ? undefined : `${label} API error (${status}): ${text || statusText}`;
-			};
+			refused = { status: response.status, statusText: response.statusText, body };
 		} else if (response.ok && chosen?.body !== undefined)
 			chosen.body(
 				response
@@ -145,9 +137,13 @@ export async function searchWith(models: Models, model: Model<Api>, ask: Ask, se
 			throw failed(textOf(failure.error), secrets);
 		}
 		if (chosen === undefined || message.stopReason === "error" || message.stopReason === "aborted") {
-			const why = (await refused?.()) ?? message.errorMessage;
+			const body = refused === undefined ? undefined : await within(refused.body, REFUSAL_MS, ask.signal);
 			ask.signal.throwIfAborted();
-			throw failed(why ?? "The provider ended the search without an answer.", secrets);
+			const why = message.errorMessage ?? "The provider ended the search without an answer.";
+			if (refused === undefined || body === undefined) throw failed(why, secrets);
+			const answer = `${label} API error (${refused.status}): ${body || refused.statusText}`;
+			// The request code may have failed at something else since, such as signing in again: that is why, then.
+			throw failed(tells(why, refused, body) ? answer : `${why}\n${answer}`, secrets);
 		}
 		const said = message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 		const result = await chosen.result(said);
@@ -164,6 +160,38 @@ export async function searchWith(models: Models, model: Model<Api>, ask: Ask, se
 		return { result: { ...result, incomplete }, usage: message.usage };
 	} finally {
 		over.abort();
+	}
+}
+
+/** An HTTP answer of 400 or more. */
+type Refusal = { readonly status: number; readonly statusText: string; readonly body: Promise<string> };
+
+/**
+ * Whether `why`, the request code's error, is the refusal with `body` in its own words: "401: {…}", "401 {…}", the
+ * JSON alone or in another's, perhaps shortened. Where that can't be told, both are shown.
+ */
+function tells(why: string, { status, statusText }: Refusal, body: string): boolean {
+	const said = why
+		.replace(new RegExp(`^.{0,80}? API error \\(${status}\\): `), "")
+		.replace(new RegExp(`^${status}:? `), "")
+		.replace(/\.\.\. \[truncated \d+ chars\]$/, "");
+	if (said === "status code (no body)") return true;
+	const bare = (text: string) => text.replace(/\s/g, "");
+	const told = [...stringsIn(body), body, statusText].join("\n");
+	return bare(body).includes(bare(said)) || stringsIn(said).every((text) => told.includes(text));
+}
+
+/** The strings in `text` where it is JSON, else `text`. */
+function stringsIn(text: string): string[] {
+	const strings: string[] = [];
+	try {
+		JSON.parse(text, (_key, value) => {
+			if (typeof value === "string") strings.push(value.trim());
+			return value;
+		});
+		return strings;
+	} catch {
+		return [text.trim()];
 	}
 }
 

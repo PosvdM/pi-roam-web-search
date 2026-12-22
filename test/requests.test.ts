@@ -84,6 +84,17 @@ describe("an error's text", () => {
 			"https://[redacted]:[redacted]@host.example/ [redacted] [redacted]",
 		);
 	});
+	it("is without a value with backslashes, and soon there in a text full of them", () => {
+		const secrets = new Secrets();
+		const value = String.raw`ab\\\\\\\\/c\d`;
+		secrets.learn("https://host.example/", new Headers({ "x-secret": value }));
+		const once = JSON.stringify(value).slice(1, -1);
+		for (const echo of [value, once, once.replace("/", "\\/"), JSON.stringify(once), encodeURIComponent(value)])
+			assert.match(secrets.redact(`no ${echo} there`), /^no "?\[redacted\]"? there$/, echo);
+		const started = performance.now();
+		secrets.redact(`ab${"\\".repeat(20_000)} ${"\\/".repeat(20_000)}`);
+		assert.ok(performance.now() - started < 1000);
+	});
 	it("shortened by pi-ai is without the start of a key at its end", () => {
 		const secrets = new Secrets();
 		secrets.learn("https://host.example/", new Headers({ authorization: `Bearer ${KEY}` }));
@@ -124,6 +135,58 @@ describe("a refusal", () => {
 			assert.match(text, /API error \(403\): .*refusal 2/);
 		});
 	}
+	/** Request code whose `fetch` is `make` of the plugin's. */
+	const fetching =
+		(make: (fetch: NonNullable<StreamOptions["fetch"]>) => NonNullable<StreamOptions["fetch"]>) =>
+		(streams: ProviderStreams): ProviderStreams => ({
+			...streams,
+			stream: (model, context, options) =>
+				streams.stream(model, context, { ...options, fetch: make(options!.fetch!) }),
+		});
+	for (const { api, path } of PROTOCOLS) {
+		it(`on ${api} doesn't hide why signing in again failed`, async () => {
+			fake.answer = (_seen, response) => reply(response, 401, { error: { message: "the token expired" } });
+			const code = fetching((fetch) => async (input, init) => {
+				await fetch(input, init);
+				throw new Error("the refresh token was revoked");
+			});
+			const { text } = await call("web_search", { query: "q" }, { api, path, code });
+			assert.match(text, /the refresh token was revoked\n\w+ API error \(401\): .*the token expired/);
+		});
+		for (const [kind, body] of [
+			["JSON", '{\n  "error": {"message": "no \\"q\\"\\nhere", "code": 7}\n}'],
+			["text", "no\nhere"],
+			["nothing", ""],
+			["a long text", `no ${"x".repeat(5000)}`],
+		] as const)
+			it(`on ${api} is told once: ${kind}`, async () => {
+				for (const type of kind === "JSON" ? ["application/json", "text/plain"] : ["text/plain"]) {
+					fake.answer = (_seen, response) => response.writeHead(403, { "content-type": type }).end(body);
+					const { text } = await call("web_search", { query: "q" }, { api, path });
+					assert.match(text, /^Error: \w+ API error \(403\): /);
+					assert.ok(text.endsWith(body === "" ? "Forbidden" : body), text.slice(0, 300));
+				}
+			});
+		it(`on ${api} is a failed connection's reason where there was no answer`, async () => {
+			const code = fetching((fetch) => (_input, init) => fetch("http://127.0.0.1:9/", init));
+			const { text } = await call("web_search", { query: "q" }, { api, path, code });
+			assert.match(text, /^Error: .*(ECONNREFUSED|bad port)/);
+		});
+	}
+	it("stops with the call though the request code has a signal of its own", async () => {
+		const stop = new AbortController();
+		let closed: Promise<void> | undefined;
+		fake.answer = (_seen, response) => {
+			closed = new Promise((resolve) => response.on("close", resolve));
+			setTimeout(() => stop.abort(new Error("stopped by the test")), 50);
+		};
+		const code = fetching(
+			(fetch) => (input, init) => fetch(input, { ...init, signal: new AbortController().signal }),
+		);
+		const setup = { api: "openai-responses", path: "/v1", code } as const;
+		await assert.rejects(call("web_search", { query: "q" }, setup, stop.signal), /stopped by the test/);
+		await closed;
+	});
 	it("whose text never ends stops with the call", async () => {
 		const stop = new AbortController();
 		fake.answer = (_seen, response) => {

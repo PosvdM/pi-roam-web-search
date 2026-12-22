@@ -78,7 +78,7 @@ export class Secrets {
 		// Longest first: a value inside another goes with it.
 		const values = [...this.#values].sort((a, b) => b.length - a.length);
 		if (values.length === 0) return text;
-		const clean = text.replace(new RegExp(values.map(patternOf).join("|"), "g"), "[redacted]");
+		const clean = text.replace(new RegExp(patternOf(values), "g"), "[redacted]");
 		const end = clean.search(SHORTENED);
 		return end < 0 ? clean : withoutCutValue(clean.slice(0, end), values) + clean.slice(end);
 	}
@@ -115,22 +115,39 @@ function decoded(text: string): string {
 }
 
 /**
- * `value` in each way a server may write it: as it is, percent-encoded, and escaped in JSON (`\/`, `\"`, `\u0026`),
- * also JSON inside JSON.
+ * Any of `values` in each way a server may write it: as it is, percent-encoded, and escaped in JSON (`\/`, `\"`,
+ * `\u0026`), also JSON inside JSON.
+ *
+ * Escaping multiplies backslashes, so a run of them is matched whole, from its start and without giving any back (a
+ * lookahead's group, taken again by its name): otherwise a text full of backslashes is tried in every division.
  */
-function patternOf(value: string): string {
-	return [...value]
-		.map((char) => {
-			if (/[A-Za-z0-9]/.test(char)) return char;
-			const literal = char === "\\" ? "\\\\+" : `\\\\*${char.replace(/[.*+?^${}()|[\]/-]/, "\\$&")}`;
-			const units = char
-				.split("")
-				.map((unit) => `\\\\+u${anyCase(unit.charCodeAt(0).toString(16).padStart(4, "0"))}`);
-			const forms = [literal, units.join(""), percent(char)];
-			if (char === " ") forms.push("\\+");
-			return `(?:${forms.join("|")})`;
-		})
-		.join("");
+function patternOf(values: readonly string[]): string {
+	let runs = 0;
+	const run = (least: number) => {
+		const name = `run${runs++}`;
+		return `(?<!\\\\)(?=(?<${name}>\\\\{${least},}))\\k<${name}>`;
+	};
+	const one = (value: string) =>
+		(value.match(/\\+|[^\\]/gu) ?? [])
+			.map((piece, at, pieces) => {
+				if (/^[A-Za-z0-9]$/.test(piece)) return piece;
+				if (piece.startsWith("\\")) {
+					const count = piece.length;
+					return `(?:${run(count)}|(?:\\\\+u${unicode("\\")}){${count}}|(?:${percent("\\")}){${count}})`;
+				}
+				const literal = piece.replace(/[.*+?^${}()|[\]/-]/, "\\$&");
+				const escaped = `(?:${literal}|u${piece.split("").map(unicode).join("\\\\+u")})`;
+				// A run before it is taken already where the value has a backslash there.
+				const own = pieces[at - 1]?.startsWith("\\") === true ? escaped : `${run(0)}${escaped}`;
+				return `(?:${[own, percent(piece), ...(piece === " " ? ["\\+"] : [])].join("|")})`;
+			})
+			.join("");
+	return values.map(one).join("|");
+}
+
+/** A UTF-16 unit as JSON's `\u` names it. */
+function unicode(unit: string): string {
+	return anyCase(unit.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
 function percent(char: string): string {

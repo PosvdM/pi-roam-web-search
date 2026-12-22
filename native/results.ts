@@ -137,8 +137,9 @@ export class SourceList {
 /** A source's number, to be put into the text at `index`. */
 export type Mark = { readonly index: number; readonly number: number };
 
-/** `text` with each of `marks` at its place, once, in the order given. */
+/** `text` with each of `marks` at its place, once, in the order given; no text, no marks: they alone are no answer. */
 export function insertMarks(text: string, marks: readonly Mark[]): string {
+	if (text.trim() === "") return text;
 	const places = new Map<number, Set<number>>();
 	for (const { index, number } of marks) {
 		const at = Math.max(0, Math.min(index, text.length));

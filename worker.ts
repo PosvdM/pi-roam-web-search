@@ -48,17 +48,18 @@ export default defineFacet((host, self) => {
 		thingHarness(object, WebToolsKind, (things, objects) => {
 			const nearest = things.at(-1);
 			nearestNow = nearest?.thing;
-			const follow = {
-				effect: async (_h: unknown, context: Context) => offer.attach(objects, context),
-				ready: (context: Context) => offer.ready(context),
-			};
 			const use = nearest === undefined ? undefined : withTicks(nearest.ref, "use");
-			if (nearest === undefined || use === undefined) return follow;
-			const off = use.disabled.value;
+			const off: readonly string[] = use?.disabled.value ?? WEB_SWITCHES;
+			const wanted = !off.includes(URL_CONTEXT);
+			offer.want(wanted);
+			// Given always: the harness runs it once, and what isn't wanted now may be later.
+			const effect = async (_h: unknown, context: Context) => offer.attach(objects, context);
+			if (nearest === undefined || use === undefined) return { effect };
 			return {
-				...follow,
+				effect,
+				...(wanted ? { ready: (context: Context) => offer.ready(context) } : {}),
 				tools: tools
-					.filter(({ name }) => !off.some((switched) => switched === name))
+					.filter(({ name }) => !off.includes(name))
 					.filter(({ name }) => name !== URL_CONTEXT || urlContext.value)
 					.map((tool) => guarded(tool, nearest, (thing) => thing === nearestNow)),
 				...managedPart(off),

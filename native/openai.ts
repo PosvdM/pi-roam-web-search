@@ -222,7 +222,7 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 			let text = "";
 			const citations: Part["citations"] = [];
 			for (const part of parts.values()) {
-				if (part.text === "") continue;
+				if (part.text.trim() === "") continue;
 				if (text !== "") text += "\n\n";
 				const start = text.length;
 				text += part.text;
@@ -232,7 +232,7 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 						endIndex: endIndex === undefined ? undefined : start + Math.min(endIndex, part.text.length),
 					});
 			}
-			if (text.trim() === "") text = said;
+			if (text === "") text = said;
 			const cited = isGrok ? numberInlineCitations(text, citations) : applyIndexCitations(text, citations);
 			const citationDetails = citations.map((citation) => ({
 				title: citation.title,

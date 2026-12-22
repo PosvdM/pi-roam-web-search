@@ -378,6 +378,55 @@ describe("an answer without streamed text", () => {
 		});
 });
 
+describe("citations of no text", () => {
+	const cited = [cite("https://a.example/", 1, "A")];
+	const grounding = {
+		groundingChunks: [web("A", "https://a.example/")],
+		groundingSupports: [support(1, 0)],
+	};
+	const thought = { content: { role: "model", parts: [{ text: "Hm.", thought: true }] } };
+	const result = {
+		type: "content_block_delta",
+		index: 0,
+		delta: {
+			type: "citations_delta",
+			citation: { type: "web_search_result_location", cited_text: "A", url: "https://a.example/" },
+		},
+	};
+	for (const [name, setup, events] of [
+		["Gemini's", GEMINI, gemini({ ...thought, finishReason: "MAX_TOKENS", groundingMetadata: grounding })],
+		[
+			"Claude's",
+			CLAUDE,
+			claude("max_tokens", [
+				{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+				result,
+				{ type: "content_block_stop", index: 0 },
+			]),
+		],
+		...(["m1", "grok-4.6"] as const).map(
+			(id) =>
+				[
+					`${id === "m1" ? "OpenAI" : "Grok"}'s`,
+					{ ...GPT, model: { id } },
+					[
+						...saying(said("m", " ", cited), [" "]),
+						done([said("m", " ", cited)], {
+							status: "incomplete",
+							incomplete_details: { reason: "max_output_tokens" },
+						}),
+					],
+				] as const,
+		),
+	] as const)
+		it(`are no answer: ${name}`, async () => {
+			answer(events);
+			const found = await call("web_search", { query: "q" }, setup);
+			assert.equal(found.isError, true);
+			assert.equal(found.text, "Error: The search reached the model's output limit before it gave any answer.");
+		});
+});
+
 describe("an answer cut short", () => {
 	const block = [
 		{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
