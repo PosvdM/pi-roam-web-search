@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      # Pi Roam 需要 Node.js 26.15.1 或更高版本。
+      # Pi Roam 需要 Node.js 26.15.1 或更高版本。只写 "26" 时会用运行器缓存的旧版本。
       - uses: actions/setup-node@v6
         with:
-          node-version: "26"
+          node-version: "^26.15.1"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
       # Trusted Publishing 需要 npm 11.5.1 或更高版本。

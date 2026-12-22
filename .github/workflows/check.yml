@@ -18,10 +18,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-      # Pi Roam 需要 Node.js 26.15.1 或更高版本。
+      # Pi Roam 需要 Node.js 26.15.1 或更高版本。只写 "26" 时会用运行器缓存的旧版本。
       - uses: actions/setup-node@v6
         with:
-          node-version: "26"
+          node-version: "^26.15.1"
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm run check
