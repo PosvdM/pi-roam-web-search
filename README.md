@@ -102,4 +102,4 @@ npm run test:pi # pi 扩展，Node.js 22.19 或更高版本即可运行
 
 ## 许可证
 
-[MIT](LICENSE)。移植自 pi-web-search 的部分见 [NOTICE.md](NOTICE.md)。
+[GNU AGPL-3.0-or-later](LICENSE)。移植自 pi-web-search 的部分采用 MIT 许可证，见 [NOTICE.md](NOTICE.md)。

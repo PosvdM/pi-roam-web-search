@@ -1,6 +1,6 @@
 {
 	"name": "pi-roam-web-search",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "pi 扩展和 Pi Roam 插件：用当前模型自己的供应商自带的搜索工具联网搜索，不需要另外的密钥",
 	"keywords": [
 		"pi-package",
@@ -10,7 +10,7 @@
 		"url-context",
 		"联网搜索"
 	],
-	"license": "MIT",
+	"license": "AGPL-3.0-or-later",
 	"homepage": "https://github.com/PosvdM/pi-roam-web-search#readme",
 	"bugs": {
 		"url": "https://github.com/PosvdM/pi-roam-web-search/issues"
