@@ -483,3 +483,71 @@ it("tells Claude's search query, which comes in pieces after an empty input", as
 	const { details } = await call("web_search", { query: "q" }, CLAUDE);
 	assert.deepEqual(details.searchQueries, ["node lts"]);
 });
+
+describe("resultsOnly", () => {
+	const args = { query: "test", resultsOnly: true };
+	it("merges provider hits without a generated answer and keeps query parameters", async () => {
+		const url = "https://a.example/path?lang=fr";
+		const item = {
+			type: "web_search_call",
+			id: "search",
+			status: "completed",
+			action: { type: "search", sources: [{ url: `${url}&utm_source=openai#intro`, title: "Page" }] },
+			results: [{ url, snippet: "First\nline" }],
+		};
+		answer([done([item])]);
+		const result = await call("web_search", args, GPT);
+		assert.equal(result.text, `1. Page — ${url}\n   First line`);
+		assert.equal(result.details.resultCount, 1);
+		assert.equal(result.usage?.output, 20);
+	});
+	it("keeps distinct provider pages but does not promote an open_page target into a search hit", async () => {
+		const urls = [
+			"https://a.example/?lang=fr",
+			"https://a.example/?lang=en",
+			"https://a.example/#/foo",
+			"https://a.example/#/bar",
+		];
+		answer([
+			done([
+				{
+					type: "web_search_call",
+					id: "search",
+					status: "completed",
+					action: { type: "search", sources: urls.map((url) => ({ url })) },
+				},
+				{
+					type: "web_search_call",
+					id: "open",
+					status: "completed",
+					action: { type: "open_page", url: "https://other.example/" },
+				},
+			]),
+		]);
+		const result = await call("web_search", args, GPT);
+		assert.equal(result.text, urls.map((url, i) => `${i + 1}. ${url}`).join("\n"));
+	});
+	it("uses structured annotations and skips an ungrounded model answer", async () => {
+		const url = "https://a.example/";
+		answer([done([said("msg", "generated", [cite(url, 9, "Page")])])]);
+		assert.equal((await call("web_search", args, GPT)).text, `1. Page — ${url}`);
+		answer([done([said("msg", "generated https://invented.example")])]);
+		const result = await call("web_search", args, GPT);
+		assert.equal(result.isError, true);
+		assert.match(result.text, /No structured/);
+		assert.doesNotMatch(result.text, /invented/);
+	});
+	it("does not mistake a Gemini grounding segment for a provider snippet", async () => {
+		answer(
+			gemini({
+				...parts("generated"),
+				finishReason: "STOP",
+				groundingMetadata: {
+					groundingChunks: [web("Page", "https://a.example/")],
+					groundingSupports: [{ segment: { text: "generated", endIndex: 9 }, groundingChunkIndices: [0] }],
+				},
+			}),
+		);
+		assert.equal((await call("web_search", args, GEMINI)).text, "1. Page — https://a.example/");
+	});
+});

@@ -14,7 +14,7 @@ import {
 import type { Raw, SearchResultDetail, StreamResult } from "./types.ts";
 
 /** A page the search found. */
-type Web = { title: string; url: string };
+type Web = { title: string; url: string; snippet?: string };
 
 /** A piece of the answer, by its end (in bytes of UTF-8), and the pages it rests on. */
 type Support = { readonly endIndex?: number; readonly text?: string; readonly webs: readonly Web[] };
@@ -60,7 +60,10 @@ async function resolveGoogleGroundingRedirectUrls(webs: readonly Web[], signal: 
  * empty one, so nothing said once is dropped. A support names its pages by their place in a list of chunks: its own
  * piece's, or else the nearest one's.
  */
-function readGrounding(pieces: readonly Raw[]): { searchQueries: string[]; webs: Web[]; supports: Support[] } {
+function readGrounding(
+	pieces: readonly Raw[],
+	resultsOnly = false,
+): { searchQueries: string[]; webs: Web[]; supports: Support[] } {
 	const searchQueries: string[] = [];
 	const webs = new Map<string, Web>();
 	const supports: Support[] = [];
@@ -72,6 +75,7 @@ function readGrounding(pieces: readonly Raw[]): { searchQueries: string[]; webs:
 			web = { title: chunk.web.title || "Unknown", url };
 			webs.set(url, web);
 		}
+		if (resultsOnly && !web.snippet) web.snippet = chunk.web.snippet;
 		return web;
 	};
 	const lists: Raw[][] = pieces.map(({ groundingChunks }) => groundingChunks ?? []);
@@ -171,7 +175,7 @@ export function googleSearch(ask: Ask): Adapter {
 				}
 			: {}),
 		result: async (said: string): Promise<StreamResult> => {
-			const { searchQueries, webs, supports } = readGrounding(grounding);
+			const { searchQueries, webs, supports } = readGrounding(grounding, ask.resultsOnly);
 			await resolveGoogleGroundingRedirectUrls(webs, ask.signal);
 			if (retrievals.size === 0)
 				for (const chunk of chunksIn((await body) ?? "")) readRetrievals(chunk?.candidates?.[0]);
@@ -206,7 +210,7 @@ export function googleSearch(ask: Ask): Adapter {
 				nativeSearchUsed: searchQueries.length > 0 || searchResults.length > 0,
 				nativeSearchEvents: searchQueries.length > 0 ? ["google.groundingMetadata.webSearchQueries"] : [],
 				searchQueries,
-				searchResults,
+				searchResults: ask.resultsOnly ? webs : searchResults,
 				citations: sanitizeSearchResults(citations),
 				urlContextMetadata: { urlMetadata: [...retrievals.values()] },
 			};

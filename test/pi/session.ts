@@ -8,7 +8,9 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	createAgentSession,
+	createMcpExtension,
 	DefaultResourceLoader,
+	type McpServerConfig,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
@@ -44,6 +46,7 @@ export async function piSession(
 	fake: FakeProvider,
 	first?: Name,
 	kept: SessionManager = SessionManager.inMemory(),
+	chrome?: McpServerConfig,
 ): Promise<PiSession> {
 	const dir = await mkdtemp(join(tmpdir(), "pi-web-search-"));
 	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
@@ -74,6 +77,14 @@ export async function piSession(
 		cwd: dir,
 		agentDir: dir,
 		settingsManager,
+		extensionFactories: chrome
+			? [
+					createMcpExtension({
+						logPath: join(dir, "mcp.log"),
+						loadConfig: () => ({ servers: [{ name: "chrome-blank", config: chrome, source: dir }], errors: [] }),
+					}),
+				]
+			: [],
 		additionalExtensionPaths: [fileURLToPath(new URL("../../pi/index.ts", import.meta.url))],
 	});
 	await resourceLoader.reload();
@@ -114,6 +125,7 @@ export async function piSession(
 			);
 		},
 		close: async () => {
+			if (chrome) await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			session.dispose();
 			await rm(dir, { recursive: true, force: true });
 		},

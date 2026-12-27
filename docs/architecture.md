@@ -7,19 +7,38 @@
 | 路径 | 内容 |
 | --- | --- |
 | `contract.ts`、`server.ts`、`web.tsx`、`messages.ts` | `posvdm.web-search.tools` 这种 Agent 工具：开关、设置页和记录里的卡片，用 Roam 的 `toolSwitches` 系列函数实现 |
-| `worker.ts` | 会话进程里的入口，按开关和模型提供两个工具 |
+| `worker.ts` | 会话进程里的入口，按开关和模型提供工具 |
 | `url-context-offer.ts` | 按主对话的模型判断会话是否提供 `url_context` |
-| `tools.ts` | Roam 的两个工具 |
-| `pi/index.ts` | pi 的两个工具和它们在终端里的显示 |
+| `tools.ts` | Roam 的工具 |
+| `pi/index.ts` | pi 的工具和它们在终端里的显示 |
 | `pi/url-context-tool.ts` | 按 pi 会话的模型决定是否提供 `url_context` |
 | `names.ts` | 共用：工具的名称、参数说明和描述 |
 | `answer.ts` | 共用：一次工具调用的结果和错误信息 |
 | `request.ts` | 共用：发送一次搜索 |
+| `fetch/` | 共用：网页下载、Chrome 读取、HTML 转 Markdown、定位和分页 |
+| `scripts/parser.mjs` | 构建随包分发的 HTML 解析器和浏览器脚本 |
 | `native/` | 共用：各协议的请求体、来源解析和结果格式，大部分移植自 pi-web-search |
 
 共用的文件运行时不能导入任何一方的包，只能 `import type`：在 pi 里没有安装 Roam，手动装进 Roam 的插件也没有 `node_modules`。需要宿主的函数时由入口传入，例如 `Ask.clampThinkingLevel`。`test/pi/package.test.ts` 检查两个入口实际加载的包。
 
-## 请求
+## 读取网页
+
+`web_fetch` 在执行工具的进程里运行，不读取模型配置。两个宿主共用 `fetchPages` 选择加载方式，再交给 `readPages` 处理。默认 `direct` 不调用浏览器。每页的序号从 1 开始，与 `urls` 顺序一致。一个页面失败不影响其他页面，全部失败才把整次调用标为错误。取消会中止整批请求。
+
+- `fetch/download.ts` 每一跳都检查协议、端口、凭据及全部 DNS 结果。只连接本次解析通过的公网 IP，保留原站的 Host 和 TLS 服务器名，最多跟随 5 次重定向。pi 启动后会根据 `httpProxy` 设置代理环境变量。通过代理访问时，插件按请求创建带 `proxyEnv` 的 HTTPS Agent。明文 HTTP 代理会根据 Host 重新构造请求地址，不能保证固定 IP，所以使用代理时只接受 HTTPS。域名始终在本机解析，不把被阻止的地址交给代理重新解析。只在响应明确标有 `cf-mitigated: challenge` 时提示 Cloudflare 验证，普通 403 保留原状态。下载限时 20 秒，按解压后的字节数限制大小。
+- `fetch/html.ts` 用事件解析器读取 HTML，优先取 `main`，没有可读的 `main` 时取整页静态文本。忽略脚本、样式和导航等内容，解析相对链接，不下载子资源。提取不使用浏览器的布局和 CSS，结果不一定和渲染后相同。解析器限制标签嵌套深度、单层文本长度和各层累计处理量，深度嵌套的大文档可能在下载完成后触发处理上限。
+- `fetch/read.ts` 在提取后的文本上按 Unicode 码点计算位置。`keyword` 按字面匹配，最长 200 个字符，返回首次匹配附近的片段。多页平分 10000 个字符和 1800 行，给标题和状态留出空间。续读会重新读取页面，网页变化时位置可能移动。网页内容不可信，不能当作工具指令。
+- `scripts/parser.mjs` 用 esbuild 将 htmlparser2 的 `Parser` 和 entities 的解码表打包到 `fetch/parser.js`，同时附上许可证。`fetch/snapshot.ts` 单独编译成在 Chrome 里运行的脚本，作为字符串一起导出，避免依赖宿主的模块加载器。`npm run build` 生成该文件，检查、测试、打包前也会生成。升级依赖时核对产物包含的第三方代码和许可证。
+
+### 浏览器读取和确认
+
+`browser` 和 `chrome` 每次只读一个网址，最多 2048 个字符。`fetch/browser.ts` 通过 Roam 的 `api.executeTool` 或 pi 的 `ctx.executeTool` 调用当前对话有权使用的 Chrome DevTools MCP。pi 通过 `reachesTools` 等待对应的 MCP 注册，Roam 为嵌套调用指定命名空间和键。恢复等待确认的调用时，Durable 要求每次嵌套调用有稳定的键，每个 MCP 方法在一次读取中只调用一次。宿主不提供对应工具、用户拒绝或读取失败时，插件不会更换浏览器。
+
+- `browser` 调用 `chrome-blank` 的 `new_page`，用本次生成的 `isolatedContext` 识别新页，结束时尝试 `close_page`。中断时可能留下临时页。
+- `chrome` 在调用 `chrome-mine` 前逐次确认。pi 用 `ctx.ui.confirm`，没有交互界面就拒绝。Roam 用 `contract.ts` 的 `ChromeRead`，请求由 `server.ts` 注册，`web.tsx` 显示表单。`tools.ts` 把请求编号和网址记在本次工具任务里，用 `RequestSettled` 等待会话管理员的答复。只有明确允许且网址未变才继续。`list_pages` 的结果只用于匹配唯一的完整网址，其他标签页不放进 `web_fetch` 的返回值。宿主可能记录嵌套工具的结果。
+- 两种模式都会检查输入网址和本机 DNS。浏览器自行解析域名、执行脚本、加载子资源和跟随跳转，不能像 `direct` 那样固定每跳的 IP。`evaluate_script` 在读取正文前核对 `location.href`，页面地址变更时拒绝读取。脚本跳过表单值和隐藏元素，短暂等待常见加载占位符消失，只返回简化的 HTML。宿主检查大小后按静态网页的方式提取 Markdown，在本机匹配关键词和分页。加载判断是启发式的，不能证明所有内容都已出现。
+
+## 搜索请求
 
 搜索通过宿主的模型接口发出，和对话请求走同一条路：Roam 用 `api.models.stream()`，pi 用 `ctx.modelRegistry.stream()`，两者的参数和行为相同。宿主找到模型提供商登记的请求代码，由它取得登录、拼接网址、加上配置的请求头和 `compat`。搜索只使用 pi-ai 提供的三个选项：
 
@@ -46,7 +65,7 @@ undici 有新旧两种 dispatcher 接口，互不接受对方的 handler。pi �
 
 ### 重启
 
-Roam 的两个工具都不设 `replay: "safe"`。搜索是付费请求，重启后自动重做会在用户不知情时再次收费；不设时，Agent 收到搜索被中断的结果。
+Roam 的工具都不设 `replay: "safe"`。搜索是付费请求，重启后自动重做会在用户不知情时再次收费；不设时，Agent 收到搜索被中断的结果。
 
 ## 回答和引用
 
@@ -57,7 +76,15 @@ Roam 的两个工具都不设 `replay: "safe"`。搜索是付费请求，重启�
 - **Anthropic**：搜索词在 `input_json_delta` 里分段到达，`content_block_start` 里的 `input` 通常是空对象。
 - **Grok**：正文自带 `[[n]](网址)`，编号改为列表里的编号。
 
-没有收到流式文字时，使用最终消息里的文字；仍然没有时返回错误，并保留用量。
+默认模式没有收到流式文字时，使用最终消息里的文字；仍然没有时返回错误，并保留用量。
+
+### 只返回搜索结果
+
+`resultsOnly` 只改变插件的输出，搜索请求仍由同一个模型处理，计费方式不变。`answer.ts` 不转发生成过程中的回答，`native/list.ts` 按网址合并供应商返回的结构化记录。合并时忽略 `utm_*` 参数和普通页内锚点，保留 `lang` 等查询参数和 `#/`、`#!/` 路由。展示时使用首次出现的网址，排除非 HTTP(S) 链接和带登录凭据的地址。OpenAI 的 `action.url` 只是操作目标，只有它出现在搜索结果或引用里时才列出。摘要取自供应商的片段或 Anthropic 的 `cited_text`，不拿 Gemini 的 `groundingSupports.segment.text` 当原文，因为它是回答中的一段。仅有链接没有回答时仍可返回列表；只有回答没有结构化链接时报错。
+
+### Roam 工具开关
+
+开关名同时出现在工具类型的契约和每个设置项保存的值里。两处都要升版本：`contract.ts` 用 `evolve` 更新 `disabled`、`switchTool` 和创建参数，`server.ts` 的 `migrate` 保留旧开关，并在 `web_search` 关闭的地方默认关闭 `web_fetch`。之后可独立开关。
 
 ## `url_context` 的提供范围
 
@@ -104,9 +131,12 @@ Roam 自带的模型提供商会清理错误信息里的密钥，其他插件的
 
 ## 测试
 
+- `test/fetch.test.ts`：用本机代理和模拟响应检查代理设置、公网地址限制、重定向、取消、解压上限、验证页、Markdown、关键词和批量分页。
+- `test/browser.test.ts`：检查标签页匹配、可见正文、加载占位和临时页清理。两端的会话测试用 `test/chrome.mjs` 模拟 Chrome DevTools MCP，不连接真实浏览器。
+- `test/upgrade.test.ts`：先用 v1 的开关定义写盘，再用当前插件读取同一份数据并操作开关。
 - `test/tools.test.ts`、`test/answers.test.ts`、`test/requests.test.ts`：经 `test/call.ts` 用 pi-ai 真实的请求代码访问本机的假服务，分别覆盖请求体和不支持的模型、回答和引用、脱敏和等待时间等请求过程。
 - `test/url-context-offer.test.ts`：模拟 Roam 的调用顺序，检查 `url_context` 的判断和就绪时机。
-- `test/session.test.ts`：启动真实的 Roam 服务和会话进程，把插件复制进插件目录，验证登录、切换模型、开关和搜索途中的重启。
+- `test/session.test.ts`：启动真实的 Roam 服务和会话进程，把插件复制进插件目录，验证登录、切换模型、开关、Chrome 请求的同意和拒绝、搜索途中的重启。
 - `test/pi/extension.test.ts`：启动真实的 pi 会话，按 pi 的方式加载扩展，由本机的假模型调用工具，验证搜索、错误、截断、中止，以及 `url_context` 在切换模型、重新打开会话和切换分支时的增减。
 - `test/pi/package.test.ts`：检查版本号一致、两个入口只加载各自宿主提供的包。
 - `test/links.mjs`：在 Windows 上让 `pi-roam plugin check` 使用目录联接。普通账户没有创建符号链接的权限，直接运行会报 `EPERM`。

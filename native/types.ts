@@ -18,6 +18,7 @@ export interface SearchResultDetail {
 	source?: string;
 	pageAge?: string | null;
 	citedText?: string;
+	snippet?: string;
 	status?: string;
 	type?: string;
 }

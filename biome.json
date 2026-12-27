@@ -1,1 +1,5 @@
-{ "root": true, "extends": ["@earendil-works/pi-roam/biome.plugin.json"] }
+{
+	"root": true,
+	"files": { "includes": ["**", "!!fetch/parser.js"] },
+	"extends": ["@earendil-works/pi-roam/biome.plugin.json"]
+}

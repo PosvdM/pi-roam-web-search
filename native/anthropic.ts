@@ -64,6 +64,7 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 			title,
 			url: source.url,
 			pageAge: source.page_age ?? source.pageAge,
+			...(ask.resultsOnly ? { snippet: source.snippet || source.description } : {}),
 			source: `${kind}.web_search_tool_result`,
 			type: source.type || "web_search_result",
 		});
@@ -164,7 +165,7 @@ export function anthropicSearch(model: SentModel, ask: Ask): Adapter {
 				nativeSearchEvents,
 				nativeSearchCalls,
 				searchQueries: nativeSearchCalls.flatMap((call) => call.queries || []),
-				searchResults: sanitizedSearchResults,
+				searchResults: ask.resultsOnly ? searchResults : sanitizedSearchResults,
 				citations: sanitizedCitations,
 			};
 		},

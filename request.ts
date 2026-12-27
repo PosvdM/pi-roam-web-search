@@ -155,7 +155,7 @@ export async function searchWith(models: SearchModels, model: Model<Api>, ask: A
 		ask.signal.throwIfAborted();
 		const incomplete =
 			message.stopReason === "length" ? "length" : message.rawStopReason === "pause_turn" ? "pause_turn" : undefined;
-		if (result.text.trim() === "")
+		if (!ask.resultsOnly && result.text.trim() === "")
 			throw new NoAnswer(
 				incomplete === "length"
 					? "The search reached the model's output limit before it gave any answer."

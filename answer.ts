@@ -6,6 +6,7 @@ import type { Usage } from "@earendil-works/pi-roam/v1/worker";
 import type { Ask } from "./native/adapter.ts";
 import { formatUrlContextResult, formatWebSearchResult } from "./native/format.ts";
 import { SUPPORTED, supportsUrlContext } from "./native/kinds.ts";
+import { resultList } from "./native/list.ts";
 import { NoAnswer, type SearchModels, searchWith, UnsupportedModel } from "./request.ts";
 
 /** Who asks: the conversation's model, and the host's way to reach it. */
@@ -41,7 +42,13 @@ export async function answer({ models, model, provider, session }: Caller, ask: 
 			{ error: "unsupported_provider", model: model.id, grounded: false },
 		);
 	try {
-		const { result, usage } = await searchWith(models, model, ask, session);
+		const { result, usage } = await searchWith(
+			models,
+			model,
+			ask.resultsOnly ? { ...ask, progress: () => {} } : ask,
+			session,
+		);
+		if (ask.resultsOnly) return { ...resultList(result, model.id), usage };
 		const format = ask.tool === "url_context" ? formatUrlContextResult : formatWebSearchResult;
 		const { text, details } = format(result, { modelId: model.id });
 		return { text, details: json(details), usage };

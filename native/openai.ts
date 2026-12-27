@@ -47,6 +47,7 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 	const nativeSearchCalls: NativeSearchCallDetail[] = [];
 	const searchQueries: string[] = [];
 	const searchResults: SearchResultDetail[] = [];
+	const providerHits: SearchResultDetail[] = [];
 
 	// The answer's parts in their order, each with its own citations: a citation's index counts from its part's start.
 	// A part is known by its place in the output. Some services (GitHub Copilot) give each event another `item_id`, so
@@ -116,6 +117,19 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 		} else if (typeof action.query === "string") {
 			call.queries = [action.query];
 			pushUniqueString(searchQueries, action.query);
+		}
+		if (ask.resultsOnly) {
+			for (const group of [item.results, action.sources]) {
+				if (!Array.isArray(group)) continue;
+				for (const row of group) {
+					if (typeof row?.url !== "string") continue;
+					providerHits.push({
+						url: row.url,
+						title: row.title || row.display_name || row.name,
+						snippet: row.snippet || row.description || row.text,
+					});
+				}
+			}
 		}
 		if (Array.isArray(action.sources)) {
 			call.urls = action.sources
@@ -254,7 +268,7 @@ export function openAISearch(model: SentModel, ask: Ask): Adapter {
 				nativeSearchEvents,
 				nativeSearchCalls,
 				searchQueries,
-				searchResults: sanitizedSearchResults,
+				searchResults: ask.resultsOnly ? [...providerHits, ...citationDetails] : sanitizedSearchResults,
 				citations: sanitizedCitations,
 			};
 		},

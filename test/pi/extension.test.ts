@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	claudeCall,
 	claudeSays,
@@ -293,5 +294,44 @@ describe("url_context", () => {
 		assert.equal(offered(), false);
 		await pi.session.setModel(pi.model("gemini"));
 		assert.equal(offered(), true);
+	});
+});
+
+describe("direct pages and provider hits", () => {
+	it("offers web_fetch even without native search and does not consult a model", async () => {
+		await open("chat");
+		assert.ok(pi.session.getActiveToolNames().includes("web_fetch"));
+		const tool = pi.session.getToolDefinition("web_fetch")!;
+		const context = pi.session.extensionRunner.createContext();
+		const result = await tool.execute("1", { urls: ["http://localhost/"] }, undefined, undefined, context as never);
+		assert.match(JSON.stringify(result.content), /public hosts/);
+		assert.equal(fake.seen.length, 0);
+	});
+	it("calls Chrome through pi, but refuses a personal tab in a noninteractive session", async () => {
+		pi = await piSession(fake, "claude", undefined, {
+			command: process.execPath,
+			args: [fileURLToPath(new URL("../chrome.mjs", import.meta.url))],
+		});
+		const urls = ["https://1.1.1.1/#story"];
+		const unused = () => assert.fail("unexpected search");
+		calling("web_fetch", { urls, mode: "chrome" }, unused);
+		const [refused] = await pi.prompt("read personal");
+		assert.match(refused!.text, /interactive approval/);
+		calling("web_fetch", { urls, mode: "browser", keyword: "正文" }, unused);
+		const [found] = await pi.prompt("read temporary");
+		assert.match(found!.text, /Match at .*浏览器正文/s);
+	});
+	it("exposes resultsOnly, returns Anthropic hits and never streams generated prose", async () => {
+		await open("claude");
+		const updates: string[] = [];
+		pi.session.subscribe((event) => {
+			if (event.type === "tool_execution_update") updates.push(event.partialResult.content[0].text);
+		});
+		calling("web_search", { query: "test", resultsOnly: true }, (_seen, response) => stream(response, claudeSearch));
+		const [result] = await pi.prompt("go");
+		assert.equal(result!.isError, false);
+		assert.equal(result!.details.resultCount, 2);
+		assert.match(result!.text, /1\. Node releases .*\n {3}Node 26 is LTS\.\n2\. Other/);
+		assert.doesNotMatch(updates.join(""), /Node 26 is LTS/);
 	});
 });
