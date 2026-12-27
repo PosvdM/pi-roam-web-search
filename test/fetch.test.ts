@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
 import { it } from "node:test";
 import { gzipSync } from "node:zlib";
-import { download, PageError } from "../fetch/download.ts";
+import { bypassProxy, download, PageError } from "../fetch/download.ts";
 import { markdown } from "../fetch/html.ts";
 import { readPages } from "../fetch/read.ts";
 
@@ -215,4 +215,13 @@ it("uses proxies configured after startup, or fails closed when unavailable", as
 			else process.env[k] = saved[i];
 		}
 	}
+});
+
+it("matches NO_PROXY on domain boundaries before pinning the IP", () => {
+	const host = new URL("https://docs.example.com/");
+	assert.equal(bypassProxy(host, "example.com:443"), true);
+	assert.equal(bypassProxy(host, "example.com:80"), false);
+	assert.equal(bypassProxy(host, "*.docs.example.com"), false);
+	assert.equal(bypassProxy(host, "ample.com"), false);
+	assert.equal(bypassProxy(host, "a.example,*.example.com"), true);
 });

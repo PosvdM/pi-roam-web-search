@@ -88,34 +88,8 @@ function label(value: string): string {
 	return line.length > 210 ? `${line.slice(0, 209).toWellFormed()}…` : line;
 }
 
-export function browserUrl(input: FetchInput): string | undefined {
-	if (input.urls.length !== 1 || (input.mode !== "chrome" && input.mode !== "browser")) return;
-	try {
-		const url = pageUrl(input.urls[0]!);
-		return url.href.length <= 2048 ? url.href : undefined;
-	} catch {
-		return;
-	}
-}
-
-export async function fetchPages(input: FetchInput, signal: AbortSignal, call: BrowserCall): Promise<Answer> {
-	if (input.mode === undefined || input.mode === "direct") return readPages(input, signal);
-	const url = browserUrl(input);
-	if (!url)
-		return {
-			isError: true,
-			text: "Specify one public HTTP(S) URL (up to 2048 characters) and a valid browser mode.",
-			details: { error: "invalid_browser_url" },
-		};
-	return readPages({ ...input, urls: [url] }, signal, browserLoader(input.mode, call));
-}
-
-type Load = (url: string, signal: AbortSignal) => Promise<Page>;
-
-/** 每个结果的序号对应输入地址。失败不回显底层异常，避免把代理凭据或重定向中的令牌带进会话。 */
-export async function readPages(input: FetchInput, signal: AbortSignal, load: Load = download): Promise<Answer> {
+function invalidInput(input: FetchInput): Answer | undefined {
 	const { urls, keyword, offset = 1, limit = 6000 } = input;
-	signal.throwIfAborted();
 	if (
 		!Array.isArray(urls) ||
 		!urls.length ||
@@ -132,6 +106,41 @@ export async function readPages(input: FetchInput, signal: AbortSignal, load: Lo
 			text: "Invalid page count, offset, limit or keyword. Use a non-empty, single-line keyword.",
 			details: { error: "invalid_parameters" },
 		};
+	return;
+}
+
+export function browserUrl(input: FetchInput): string | undefined {
+	if (invalidInput(input) || input.urls.length !== 1 || (input.mode !== "chrome" && input.mode !== "browser")) return;
+	try {
+		const url = pageUrl(input.urls[0]!);
+		return url.href.length <= 2048 ? url.href : undefined;
+	} catch {
+		return;
+	}
+}
+
+export async function fetchPages(input: FetchInput, signal: AbortSignal, call: BrowserCall): Promise<Answer> {
+	if (input.mode === undefined || input.mode === "direct") return readPages(input, signal);
+	const url = browserUrl(input);
+	if (!url)
+		return (
+			invalidInput(input) ?? {
+				isError: true,
+				text: "Specify one public HTTP(S) URL (up to 2048 characters) and a valid browser mode.",
+				details: { error: "invalid_browser_url" },
+			}
+		);
+	return readPages({ ...input, urls: [url] }, signal, browserLoader(input.mode, call));
+}
+
+type Load = (url: string, signal: AbortSignal) => Promise<Page>;
+
+/** 每个结果的序号对应输入地址。失败不回显底层异常，避免把代理凭据或重定向中的令牌带进会话。 */
+export async function readPages(input: FetchInput, signal: AbortSignal, load: Load = download): Promise<Answer> {
+	signal.throwIfAborted();
+	const error = invalidInput(input);
+	if (error) return error;
+	const { urls } = input;
 	const pages = await Promise.all(
 		urls.map(async (url: string, index: number): Promise<{ ok: boolean; output: string; meta: JsonObject }> => {
 			// 首次连接日常 Chrome 时，MCP 会等待用户在浏览器中允许连接。

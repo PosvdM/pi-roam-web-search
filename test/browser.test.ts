@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { type BrowserCall, browserLoader } from "../fetch/browser.ts";
-import { fetchPages, readPages } from "../fetch/read.ts";
+import { browserUrl, fetchPages, readPages } from "../fetch/read.ts";
 
 const url = "https://1.1.1.1/#story";
 const signal = new AbortController().signal;
@@ -12,6 +12,8 @@ const result = (value: unknown) =>
 	reply(`Script ran on page and returned:\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\``);
 
 it("refuses a batch, a private destination or no MCP without falling back to the other browser", async () => {
+	assert.equal(browserUrl({ mode: "chrome", urls: ["https://192.168.1.2/"] }), undefined);
+	assert.equal(browserUrl({ mode: "chrome", urls: [url], keyword: " " }), undefined);
 	const calls: string[] = [];
 	const call: BrowserCall = async (name) => {
 		calls.push(name);

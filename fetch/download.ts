@@ -47,8 +47,6 @@ const resolve = async (host: string) => (await lookup(host, { all: true, order: 
 
 async function addresses(host: string, signal: AbortSignal, lookupHost: typeof resolve): Promise<string[]> {
 	if (isIP(host)) return [host];
-	if (!host.includes(".") || /(?:^|\.)(?:localhost|local|internal|home\.arpa)\.?$/i.test(host))
-		throw new PageError("Only public hosts are allowed.");
 	// 系统解析器不接收 AbortSignal。超时后不等 DNS，也不会在解析完成后发出请求。
 	let stop: () => void;
 	const end = new Promise<never>((_, reject) => {
@@ -62,6 +60,20 @@ async function addresses(host: string, signal: AbortSignal, lookupHost: typeof r
 	}
 }
 
+// 代理只看到固定后的 IP。域名按 pi 的 undici 规则匹配，*. 前缀排除裸域。
+export function bypassProxy(url: URL, noProxy: string): boolean {
+	const port = url.protocol === "https:" ? /:443$/ : /:80$/;
+	const host = url.hostname.toLowerCase().replace(/\.$/, "");
+	for (const entry of noProxy.toLowerCase().split(/[\s,]+/)) {
+		const rule = entry.replace(port, "");
+		const suffix = rule.replace(/^\*?\./, "").replace(/\.$/, "");
+		if (!suffix) continue;
+		if (rule === "*" || (!rule.startsWith("*.") && host === suffix) || (!isIP(host) && host.endsWith(`.${suffix}`)))
+			return true;
+	}
+	return false;
+}
+
 // 明文 HTTP 代理根据 Host 重建目的地址，无法同时保留原站名和固定的 IP。不能绕过已启用的代理。
 function agentFor(url: URL): Agent | false {
 	const env = process.env;
@@ -69,19 +81,8 @@ function agentFor(url: URL): Agent | false {
 	const http = env.http_proxy || env.HTTP_PROXY;
 	const proxy = secure ? env.https_proxy || env.HTTPS_PROXY || http : http;
 	if (!proxy) return false;
-	// Node 只看到固定后的 IP，域名规则必须在交给它之前判断。
-	const port = secure ? /:443$/ : /:80$/;
-	const host = url.hostname.toLowerCase();
 	const noProxy = env.no_proxy || env.NO_PROXY || "";
-	for (const entry of noProxy.toLowerCase().split(/[\s,]+/)) {
-		const rule = entry.replace(port, "");
-		if (
-			rule === "*" ||
-			rule === host ||
-			((rule.startsWith(".") || rule.startsWith("*.")) && host.endsWith(rule.replace(/^\*/, "")))
-		)
-			return false;
-	}
+	if (bypassProxy(url, noProxy)) return false;
 	if (!secure) throw new PageError("Plain HTTP over a proxy cannot pin the destination. Use HTTPS.");
 	if (!process.allowedNodeEnvironmentFlags.has("--use-env-proxy"))
 		throw new PageError("This Node version lacks HTTPS proxy support. Use Node 22.21+ or 24.5+.");
@@ -165,19 +166,28 @@ export interface Page {
 	html: boolean;
 }
 
+function checkPublic(ips: string[]) {
+	if (ips.some((ip) => isIP(ip) === 4 && synthetic.check(ip)))
+		throw new PageError("Non-public address in 198.18.0.0/15 blocked. Check local DNS or proxy fake-IP mode.");
+	if (!ips.length || !ips.every(isPublic)) throw new PageError("Non-public destination blocked.");
+}
+
 export function pageUrl(input: string, base?: URL): URL {
 	const url = URL.parse(input, base);
 	if (!url || !["http:", "https:"].includes(url.protocol) || url.port || url.username || url.password)
 		throw new PageError("Only public HTTP(S) URLs on standard ports without login credentials are allowed.");
+	// 授权前先排除本机名和保留地址。域名只在确认后才交给本机 DNS。
+	const host = addressOf(url);
+	if (isIP(host)) checkPublic([host]);
+	else if (!host.includes(".") || /(?:^|\.)(?:localhost|local|internal|home\.arpa)\.?$/i.test(host))
+		throw new PageError("Only public hosts are allowed.");
 	return url;
 }
 
 export async function publicAddress(url: URL, signal: AbortSignal, lookupHost = resolve): Promise<string> {
 	signal.throwIfAborted();
 	const ips = await addresses(addressOf(url), signal, lookupHost);
-	if (ips.some((ip) => isIP(ip) === 4 && synthetic.check(ip)))
-		throw new PageError("Non-public address in 198.18.0.0/15 blocked. Check local DNS or proxy fake-IP mode.");
-	if (!ips.length || !ips.every(isPublic)) throw new PageError("Non-public destination blocked.");
+	checkPublic(ips);
 	signal.throwIfAborted();
 	return ips[0]!;
 }
