@@ -35,8 +35,8 @@
 `browser` 和 `chrome` 每次只读一个网址，最多 2048 个字符。`fetch/browser.ts` 通过 Roam 的 `api.executeTool` 或 pi 的 `ctx.executeTool` 调用当前对话有权使用的 Chrome DevTools MCP。pi 通过 `reachesTools` 等待对应的 MCP 注册，Roam 为嵌套调用指定命名空间和键。恢复等待确认的调用时，Durable 要求每次嵌套调用有稳定的键，每个 MCP 方法在一次读取中只调用一次。宿主不提供对应工具、用户拒绝或读取失败时，插件不会更换浏览器。
 
 - `browser` 调用 `chrome-blank` 的 `new_page`，用本次生成的 `isolatedContext` 识别新页，结束时尝试 `close_page`。中断时可能留下临时页。
-- `chrome` 在调用 `chrome-mine` 前逐次确认。pi 用 `ctx.ui.confirm`，没有交互界面就拒绝。Roam 用 `contract.ts` 的 `ChromeRead`，请求由 `server.ts` 注册，`web.tsx` 显示表单。`tools.ts` 把请求编号和网址记在本次工具任务里，用 `RequestSettled` 等待会话管理员的答复。只有明确允许且网址未变才继续。`list_pages` 的结果只用于匹配唯一的完整网址，其他标签页不放进 `web_fetch` 的返回值。宿主可能记录嵌套工具的结果。
-- 两种模式都会检查输入网址和本机 DNS。浏览器自行解析域名、执行脚本、加载子资源和跟随跳转，不能像 `direct` 那样固定每跳的 IP。`evaluate_script` 在读取正文前核对 `location.href`，页面地址变更时拒绝读取。脚本跳过表单值和隐藏元素，短暂等待常见加载占位符消失，只返回简化的 HTML。宿主检查大小后按静态网页的方式提取 Markdown，在本机匹配关键词和分页。加载判断是启发式的，不能证明所有内容都已出现。
+- `chrome` 在调用 `chrome-mine` 前逐次确认。pi 用 `ctx.ui.confirm`，没有交互界面就拒绝。Roam 用 `contract.ts` 的 `ChromeRead`，请求由 `server.ts` 注册，`web.tsx` 显示表单。`tools.ts` 把请求编号和网址记在本次工具任务里，用 `RequestSettled` 等待会话管理员的答复。只有明确允许且网址未变才继续。确认后预留 75 秒供 Chrome 连接和读取，提取正文最多用其中 20 秒。`list_pages` 的结果只用于匹配唯一的完整网址，其他标签页不放进 `web_fetch` 的返回值。宿主可能记录嵌套工具的结果。
+- 两种模式都会检查输入网址和本机 DNS。浏览器自行解析域名、执行脚本、加载子资源和跟随跳转，不能像 `direct` 那样固定每跳的 IP。`evaluate_script` 在读取正文前核对 `location.href`，页面地址变更时拒绝读取。临时页跳转时提示目标站点和路径，不展示查询参数和片段。临时页能取得导航状态码时，HTTP 4xx 和 5xx 作为失败处理。日常 Chrome 的页面可能在导航后切过路由，不用首次导航的状态码判断当前内容。脚本跳过表单值，短暂等待常见加载占位符消失，只返回简化的 HTML。临时页保留因渐显动画或弹窗而透明或标有 `aria-hidden` 的排版内容；日常 Chrome 跳过这些元素。宿主检查大小后按静态网页的方式提取 Markdown，在本机匹配关键词和分页。加载判断是启发式的，不能证明所有内容都已出现。
 
 ## 搜索请求
 

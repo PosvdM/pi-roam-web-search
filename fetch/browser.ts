@@ -1,7 +1,6 @@
 // 只调用宿主交给当前对话的 Chrome DevTools MCP。浏览器连接、登录和权限都留给宿主。
 import { randomUUID } from "node:crypto";
 import { type Page, PageError, pageUrl, publicAddress } from "./download.ts";
-
 import { snapshotScript } from "./parser.js";
 
 export type BrowserCall = (
@@ -54,22 +53,38 @@ function findTab(list: string, url: string, isolation?: string): number {
 }
 
 // 把网址作为字符串字面量传入。搜索词只在宿主里使用。
-function snapshot(url: string): string {
-	return `() => {${snapshotScript}\nreturn reader.snapshot(${JSON.stringify(url)});}`;
+function snapshot(url: string, temporary: boolean): string {
+	return `() => {${snapshotScript}\nreturn reader.snapshot(${JSON.stringify(url)}, ${temporary});}`;
 }
 
-function rendered(output: string, url: string): Page {
+function rendered(output: string, url: string, temporary: boolean): Page {
 	const data = /```json\r?\n([^\r\n]+)\r?\n```/.exec(output)?.[1];
 	const invalid = new PageError("Chrome returned no usable page snapshot. Check the MCP version and tab.");
 	if (!data) throw invalid;
-	let page: { html?: unknown; error?: unknown };
+	let page: { html?: unknown; error?: unknown; address?: unknown; status?: unknown };
 	try {
 		page = JSON.parse(data);
 	} catch {
 		throw invalid;
 	}
 	switch (page?.error) {
+		case "http":
+			if (
+				typeof page.status !== "number" ||
+				!Number.isInteger(page.status) ||
+				page.status < 400 ||
+				page.status > 599
+			)
+				throw invalid;
+			throw new PageError(`HTTP ${page.status}`);
 		case "changed":
+			if (temporary && typeof page.address === "string") {
+				const target = pageUrl(page.address);
+				const hint = (target.origin + target.pathname).slice(0, 300);
+				throw new PageError(
+					`The URL changed to ${hint} (query and fragment omitted). Check the address before retrying.`,
+				);
+			}
 			throw new PageError("The URL changed. Check the final address before reading it.");
 		case "verification":
 			throw new PageError("Verification required. Ask the user to complete it in their browser.");
@@ -103,8 +118,16 @@ export function browserLoader(mode: Mode, call: BrowserCall, check = publicAddre
 			: await run("list_pages", {});
 		const pageId = findTab(list, url.href, isolation);
 		try {
-			const result = await run("evaluate_script", { pageId, function: snapshot(url.href), waitForStableDom: false });
-			return rendered(result, url.href);
+			const read = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+			const result = await run(
+				"evaluate_script",
+				{ pageId, function: snapshot(url.href, mode === "browser"), waitForStableDom: false },
+				read,
+			).catch((error) => {
+				if (read.aborted) throw new PageError("Reading the rendered page timed out after 20 seconds.");
+				throw error;
+			});
+			return rendered(result, url.href, mode === "browser");
 		} finally {
 			// 只关闭自己新建的临时页。异常退出或连接中断时，关闭可能失败。
 			if (isolation) await run("close_page", { pageId }, AbortSignal.timeout(2000)).catch(() => {});

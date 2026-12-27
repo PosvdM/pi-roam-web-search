@@ -74,7 +74,7 @@ class Element {
 }
 
 it("converts the rendered body, omits form values and detects a persistent loading message", async () => {
-	for (const loading of [true, false]) {
+	for (const scenario of ["placeholder", "normal", "http", "redirect"]) {
 		const body = Object.assign(
 			new Element(
 				"main",
@@ -83,7 +83,8 @@ it("converts the rendered body, omits form values and detects a persistent loadi
 				new Element("textarea", new Text("secret")),
 			),
 			{
-				innerText: loading ? "远航星\n正在加载完整数值与档案内容…" : "标题\n甲乙丙",
+				innerText: scenario === "placeholder" ? "远航星\n正在加载完整数值与档案内容…" : "Loading data\n甲乙丙",
+				getAttribute: (name: string) => (name === "aria-hidden" ? "true" : null),
 				querySelectorAll: () => [],
 			},
 		);
@@ -98,9 +99,10 @@ it("converts the rendered body, omits form values and detects a persistent loadi
 			assert.equal(args.pageId, 5);
 			assert.doesNotMatch(String(args.function), /甲乙/);
 			const view = await runInNewContext(`(${args.function})()`, {
-				location: { href: url },
+				location: new URL(scenario === "redirect" ? "https://site.example/path?secret=1#other" : url),
+				performance: { getEntriesByType: () => [{ responseStatus: scenario === "http" ? 404 : 200 }] },
 				document: { body, title: "页面", querySelector: () => null },
-				getComputedStyle: () => ({}),
+				getComputedStyle: () => ({ opacity: "0" }),
 				Text,
 				HTMLElement: Element,
 				HTMLAnchorElement: class {},
@@ -111,7 +113,18 @@ it("converts the rendered body, omits form values and detects a persistent loadi
 		});
 		const answer = await readPages({ mode: "browser", urls: [url], keyword: "甲乙" }, signal, load);
 		assert.deepEqual(closed, [5]);
-		assert.match(answer.text, loading ? /still loading/ : /Match at .*# 标题\s+甲乙丙/s);
+		if (scenario === "normal") assert.match(answer.text, /Match at .*# 标题\s+甲乙丙/s);
+		else {
+			assert.equal(answer.isError, true);
+			assert.match(
+				answer.text,
+				scenario === "http"
+					? /HTTP 404/
+					: scenario === "redirect"
+						? /changed to https:\/\/site\.example\/path /
+						: /still loading/,
+			);
+		}
 		assert.doesNotMatch(answer.text, /secret|other\.example/);
 	}
 });

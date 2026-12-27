@@ -134,7 +134,9 @@ export async function readPages(input: FetchInput, signal: AbortSignal, load: Lo
 		};
 	const pages = await Promise.all(
 		urls.map(async (url: string, index: number): Promise<{ ok: boolean; output: string; meta: JsonObject }> => {
-			const within = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+			// 首次连接日常 Chrome 时，MCP 会等待用户在浏览器中允许连接。
+			const personal = input.mode === "chrome";
+			const within = AbortSignal.any([signal, AbortSignal.timeout(personal ? 75_000 : 20_000)]);
 			const id = index + 1;
 			try {
 				const page = await load(url, within);
@@ -152,7 +154,9 @@ export async function readPages(input: FetchInput, signal: AbortSignal, load: Lo
 			} catch (error) {
 				signal.throwIfAborted();
 				const message = within.aborted
-					? "Timed out after 20 seconds."
+					? personal
+						? "Timed out after 75 seconds. Check if Chrome is waiting for permission to connect."
+						: "Timed out after 20 seconds."
 					: error instanceof PageError
 						? error.message
 						: "Page request failed. Check DNS, TLS and network access.";
