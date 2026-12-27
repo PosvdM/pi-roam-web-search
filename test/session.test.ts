@@ -13,6 +13,8 @@ import {
 	BACKGROUND_CONTEXT as context,
 	idOf,
 	type PiRoamPrincipal,
+	Request,
+	RequestInbox,
 	type SessionId,
 	sessionOf,
 	ThingsList,
@@ -53,6 +55,11 @@ before(async () => {
 		return stream(response, claudeCall("web_search", { query: "node lts?" }));
 	});
 	const dataDir = await mkdtemp(join(tmpdir(), "pi-roam-web-search-"));
+	const chrome = { command: process.execPath, args: [join(ROOT, "test", "chrome.mjs")], cwd: ROOT };
+	await writeFile(
+		join(dataDir, "mcp.json"),
+		JSON.stringify({ mcpServers: { "chrome-blank": chrome, "chrome-mine": chrome } }),
+	);
 	const installed = join(dataDir, "plugins", "pi-roam-web-search");
 	await mkdir(installed, { recursive: true });
 	await cp(ROOT, installed, {
@@ -152,6 +159,7 @@ it("searches with the conversation's model and login, and offers url_context onl
 	const [asked, searched, answered] = fake.seen;
 	assert.equal(fake.seen.length, 3);
 	assert.ok(toolNames(asked!).includes("web_search"));
+	assert.ok(toolNames(asked!).includes("web_fetch"));
 	assert.ok(!toolNames(asked!).includes("url_context"));
 	assert.equal(searched!.body.model, "claude-test");
 	assert.equal(searched!.headers["x-api-key"], KEY);
@@ -168,12 +176,12 @@ it("searches with the conversation's model and login, and offers url_context onl
 	await choose(session, gemini);
 	await converse(session);
 	const offered = toolNames(fake.seen[0]!);
-	assert.ok(offered.includes("web_search") && offered.includes("url_context"));
+	assert.ok(offered.includes("web_search") && offered.includes("url_context") && offered.includes("web_fetch"));
 	assert.deepEqual(t.errors, []);
 });
 
 /** Turns `tool` on or off for the whole Pi. */
-async function switchTool(tool: "web_search" | "url_context", on: boolean): Promise<void> {
+async function switchTool(tool: "web_search" | "url_context" | "web_fetch", on: boolean): Promise<void> {
 	const by = await owner(t, context);
 	await (await t.client(by, context)).root(async (ctx) => {
 		const pi = await asServer(async (server) => (await server.get(Things, {})).pi({}, server));
@@ -183,6 +191,59 @@ async function switchTool(tool: "web_search" | "url_context", on: boolean): Prom
 		await withTicks(seeded, "edit")!.switchTool({ tool, on }, ctx);
 	}, context);
 }
+
+it("uses the temporary browser and waits for a new decision on each personal tab read", async () => {
+	const claude = {
+		provider: await providerNamed("claude"),
+		model: ids.model("claude-test"),
+		thinking: "off",
+	} as const;
+	const usual = fake.answer;
+	try {
+		for (const decision of [undefined, false, true]) {
+			const session = await sessionOn(claude);
+			fake.seen.length = 0;
+			fake.answer = ({ body }, response) =>
+				stream(
+					response,
+					JSON.stringify(body.messages.at(-1)).includes("tool_result")
+						? claudeSays("done")
+						: claudeCall("web_fetch", {
+								urls: ["https://1.1.1.1/#story"],
+								mode: decision === undefined ? "browser" : "chrome",
+							}),
+				);
+			const end = converse(session);
+			if (decision !== undefined) {
+				await (await t.client(await owner(t, context), context)).root(async (ctx) => {
+					const inbox = await ctx.get(RequestInbox, {});
+					const deadline = Date.now() + 15000;
+					while (Date.now() < deadline) {
+						const row = (await inbox.page({ closed: false, limit: 10 }, ctx)).rows.find(
+							(r) => r.type === "posvdm.web-search.chrome-read",
+						);
+						if (row) {
+							const request = await ctx.get(Request, { request: row.request });
+							await withTicks(request, "respond")!.answer({ answer: { allow: decision } }, ctx);
+							return;
+						}
+						if (fake.seen.length > 1) break;
+						await new Promise((r) => setTimeout(r, 100));
+					}
+					assert.fail(
+						`Missing Chrome approval: ${JSON.stringify(fake.seen.at(-1)?.body.messages.at(-1)).slice(-400)}`,
+					);
+				}, context);
+			}
+			await end;
+			const result = JSON.stringify(fake.seen.at(-1)?.body.messages.at(-1));
+			assert.match(result, decision === false ? /not approved/ : /浏览器正文/);
+			assert.doesNotMatch(result, /private.example/);
+		}
+	} finally {
+		fake.answer = usual;
+	}
+});
 
 it("gives no tool a place switched off", async () => {
 	await switchTool("web_search", false);
@@ -197,8 +258,10 @@ it("gives no tool a place switched off", async () => {
 	const offeredNow = async () => {
 		fake.seen.length = 0;
 		await converse(session);
-		return toolNames(fake.seen[0]!).filter((name) => /^(web_search|url_context)$/.test(name));
+		return toolNames(fake.seen[0]!).filter((name) => /^(web_search|url_context|web_fetch)$/.test(name));
 	};
+	assert.deepEqual((await offeredNow()).sort(), ["url_context", "web_fetch"]);
+	await switchTool("web_fetch", false);
 	assert.deepEqual(await offeredNow(), ["url_context"]);
 	await switchTool("url_context", false);
 	assert.deepEqual(await offeredNow(), []);

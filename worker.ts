@@ -1,4 +1,4 @@
-// The plugin on a session's worker: the two tools through the nearest web tools thing the agents hold, each while its
+// The plugin on a session's worker: the tools through the nearest web tools thing the agents hold, each while its
 // switch is on, and the kind's own tools (make, config, switch). `switchedTools` can't give them: it reads a switch's
 // name from a code mode tool's name, and these are offered to the model itself.
 
@@ -17,14 +17,14 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { URL_CONTEXT, WEB_SWITCHES, type WebToolsId, WebToolsKind } from "./contract.ts";
 import { webSearchPlugin } from "./plugin.ts";
-import { urlContextTool, webSearchTool } from "./tools.ts";
+import { urlContextTool, webFetchTool, webSearchTool } from "./tools.ts";
 import { UrlContextOffer } from "./url-context-offer.ts";
 
 type Held = HeldThing<typeof WebToolsKind>;
 
 export default defineFacet((host, self) => {
 	switchesTools(self, WebToolsKind, {
-		description: "Switches of the web_search and url_context tools, which search with the current model's provider.",
+		description: "Switches for provider search, provider URL context and direct public web page retrieval.",
 		names: WEB_SWITCHES,
 		seed: "Provider web search",
 	});
@@ -42,7 +42,7 @@ export default defineFacet((host, self) => {
 			return {};
 		});
 		const { session } = object.registry(WorkerRuntime).value;
-		const tools = [webSearchTool(session), urlContextTool(session)];
+		const tools = [webSearchTool(session), urlContextTool(session), webFetchTool()];
 		// The thing given last: a tool made from an earlier one refuses its call.
 		let nearestNow: WebToolsId | undefined;
 		thingHarness(object, WebToolsKind, (things, objects) => {

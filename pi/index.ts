@@ -1,4 +1,4 @@
-// The two tools in pi, as an extension. pi's `ctx.modelRegistry` sends a request as Pi Roam's `Models` does, through the
+// The tools in pi, as an extension. pi's `ctx.modelRegistry` sends a request as Pi Roam's `Models` does, through the
 // model provider's own code, so everything but the tools' form is shared with the plugin (`answer.ts`). Nothing here,
 // or in what this loads, may import Pi Roam's code: pi is installed without it.
 
@@ -15,7 +15,20 @@ import { DEFAULT_MAX_BYTES, truncateHead } from "@earendil-works/pi-coding-agent
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type Answer, answer, firstLine, noModel } from "../answer.ts";
-import { MAX_URLS, URL_CONTEXT, URL_CONTEXT_TEXT, WEB_SEARCH, WEB_SEARCH_TEXT } from "../names.ts";
+import { browserUrl, fetchPages } from "../fetch/read.ts";
+import {
+	FETCH_CHARS,
+	FETCH_MODES,
+	FETCH_PAGES,
+	KEYWORD_CHARS,
+	MAX_URLS,
+	URL_CONTEXT,
+	URL_CONTEXT_TEXT,
+	WEB_FETCH,
+	WEB_FETCH_TEXT,
+	WEB_SEARCH,
+	WEB_SEARCH_TEXT,
+} from "../names.ts";
 import type { Ask } from "../native/adapter.ts";
 import { UrlContextTool } from "./url-context-tool.ts";
 
@@ -26,7 +39,7 @@ const UPDATE_MS = 100;
 
 export default function webSearch(pi: ExtensionAPI): void {
 	const run = async (
-		asked: Pick<Ask, "tool" | "query" | "urls">,
+		asked: Pick<Ask, "tool" | "query" | "urls" | "resultsOnly">,
 		signal: AbortSignal | undefined,
 		onUpdate: AgentToolUpdateCallback<unknown> | undefined,
 		ctx: ExtensionContext,
@@ -64,10 +77,11 @@ export default function webSearch(pi: ExtensionAPI): void {
 		description: WEB_SEARCH_TEXT.description,
 		parameters: Type.Object({
 			query: Type.String({ description: WEB_SEARCH_TEXT.query }),
+			resultsOnly: Type.Optional(Type.Boolean({ description: WEB_SEARCH_TEXT.resultsOnly })),
 			urls: Type.Optional(Type.Array(Type.String(), { description: WEB_SEARCH_TEXT.urls, maxItems: MAX_URLS })),
 		}),
-		execute: (_id, { query, urls = [] }, signal, onUpdate, ctx) =>
-			run({ tool: "web_search", query, urls }, signal, onUpdate, ctx),
+		execute: (_id, { query, urls = [], resultsOnly }, signal, onUpdate, ctx) =>
+			run({ tool: "web_search", query, urls, resultsOnly }, signal, onUpdate, ctx),
 		renderCall: (args, theme) => callLine(WEB_SEARCH, args, theme),
 		renderResult: (result, { expanded, isPartial }, theme, { isError }) =>
 			resultText(result, expanded || isPartial, isError, theme),
@@ -87,6 +101,56 @@ export default function webSearch(pi: ExtensionAPI): void {
 		execute: (_id, { query, urls }, signal, onUpdate, ctx) =>
 			run({ tool: "url_context", query, urls }, signal, onUpdate, ctx),
 		renderCall: (args, theme) => callLine(URL_CONTEXT, args, theme),
+		renderResult: (result, { expanded, isPartial }, theme, { isError }) =>
+			resultText(result, expanded || isPartial, isError, theme),
+	});
+
+	pi.registerTool({
+		name: WEB_FETCH,
+		label: "Web Fetch",
+		reachesTools: ({ mode }) =>
+			mode === "browser" ? ["mcp__chrome_blank"] : mode === "chrome" ? ["mcp__chrome_mine"] : [],
+		description: WEB_FETCH_TEXT.description,
+		parameters: Type.Object({
+			mode: Type.Optional(
+				Type.Union(
+					FETCH_MODES.map((mode) => Type.Literal(mode)),
+					{ description: WEB_FETCH_TEXT.mode },
+				),
+			),
+			urls: Type.Array(Type.String(), { description: WEB_FETCH_TEXT.urls, minItems: 1, maxItems: FETCH_PAGES }),
+			offset: Type.Optional(Type.Integer({ description: WEB_FETCH_TEXT.offset, minimum: 1 })),
+			limit: Type.Optional(Type.Integer({ description: WEB_FETCH_TEXT.limit, minimum: 1, maximum: FETCH_CHARS })),
+			keyword: Type.Optional(
+				Type.String({ description: WEB_FETCH_TEXT.keyword, minLength: 1, maxLength: KEYWORD_CHARS }),
+			),
+		}),
+		execute: async (_id, args, signal, _update, ctx) => {
+			const url = browserUrl(args);
+			if (
+				args.mode === "chrome" &&
+				url &&
+				(!ctx.hasUI ||
+					!(await ctx.ui.confirm(
+						"允许读取一次日常 Chrome 中的这个标签页吗？",
+						`${url}\n正文片段会发给当前对话的模型，浏览器工具的结果可能保留在本机。`,
+						{ signal },
+					)))
+			)
+				return given({
+					isError: true,
+					text: "Reading this Chrome tab requires interactive approval.",
+					details: { error: "not_approved" },
+				});
+			return given(
+				await fetchPages(args, signal ?? new AbortController().signal, async (name, input, within) => {
+					const nested = await ctx.executeTool(name, input, { signal: within });
+					return nested.isError ? undefined : (nested.result.structuredContent ?? nested.result);
+				}),
+			);
+		},
+		renderCall: ({ urls, keyword, mode }, theme) =>
+			callLine(WEB_FETCH, { urls, query: [mode ?? "direct", keyword].filter(Boolean).join(" · ") }, theme),
 		renderResult: (result, { expanded, isPartial }, theme, { isError }) =>
 			resultText(result, expanded || isPartial, isError, theme),
 	});

@@ -8,6 +8,7 @@ import type { Raw, StreamResult } from "./types.ts";
 export interface Ask {
 	readonly tool: "web_search" | "url_context";
 	readonly query: string;
+	readonly resultsOnly?: boolean;
 	readonly urls: readonly string[];
 	/** The calling conversation's thinking level. */
 	readonly thinkingLevel: ModelThinkingLevel;
