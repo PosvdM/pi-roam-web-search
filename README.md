@@ -38,7 +38,7 @@
 ```json
 {
   "mcpServers": {
-    "chrome-blank": {"command":"npx","args":["-y","chrome-devtools-mcp@1.17.0","--isolated","--no-usage-statistics","--no-performance-crux"]},
+    "chrome-blank": {"command":"npx","args":["-y","chrome-devtools-mcp@1.17.0","--isolated","--headless","--idleTimeout=60s","--no-usage-statistics","--no-performance-crux"]},
     "chrome-mine": {"command":"npx","args":["-y","chrome-devtools-mcp@1.17.0","--autoConnect","--no-usage-statistics","--no-performance-crux"]}
   }
 }
